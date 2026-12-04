@@ -110,11 +110,11 @@ patch_ffmpeg_yadif_videotoolbox() {
     # AetherEngine #1101. vf_yadif_videotoolbox.m committed a command buffer and waited for it
     # once per plane, so an NV12 or P010 frame went to the GPU twice and the decode thread
     # waited twice. The patch puts both planes into one command buffer with one wait (output
-    # unchanged, framemd5-identical; 2.34 -> 1.86 ms per 1080p field on an M1). It keeps the
-    # older autorelease fix: commandBuffer / computeCommandEncoder are +0 under FFmpeg's
-    # non-ARC build and upstream used to release them by hand, which crashed host apps whose GCD
-    # queues pop their pool at session teardown (EXC_BAD_ACCESS in
-    # AutoreleasePoolPage::releaseUntil; upstream since 7f2e5cdd7c, so n9.1 has it). The patch
+    # unchanged, framemd5-identical; 2.34 -> 1.86 ms per 1080p field on an M1). Two fixes it
+    # carried on n8.1.3 are upstream in n9.1: the autorelease fix (7f2e5cdd7c; commandBuffer /
+    # computeCommandEncoder are +0 under FFmpeg's non-ARC build and were released by hand,
+    # EXC_BAD_ACCESS in AutoreleasePoolPage::releaseUntil at session teardown) and the stop on a
+    # failed texture creation (6dcbe26a7a). The patch
     # is FFmpeg PR 26244 as reviewed upstream, its commits applied to n9.1 unchanged, which
     # also clears a reused output buffer's attachments and drops the field attachments, plus
     # a range fallback for the output pool that upstream gets with a later factoring patch.

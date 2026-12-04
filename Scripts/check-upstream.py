@@ -39,7 +39,7 @@ COMPONENTS = [
         # or major is a deliberate decision with its own tracking issue, and reporting every new
         # line each week would train the reader to skip the whole report.
         "same_minor_only": True,
-        "note": "a minor or major move is a deliberate decision, tracked in FFmpegBuild issue #2",
+        "note": "a minor or major move is a deliberate decision with its own tracking issue (the move to 9.1 was FFmpegBuild issue #2)",
     },
     {
         "name": "dav1d",

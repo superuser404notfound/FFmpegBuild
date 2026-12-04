@@ -27,9 +27,9 @@ Fixes that ride along, because the rewrite owns these lines:
   objects, and FFmpeg builds Objective-C without ARC. n9.1 already
   carries the per-frame @autoreleasepool as their only release
   (7f2e5cdd7c); the rewrite keeps it.
-- A texture the texture cache fails to create stops the frame instead of
-  going into CFRelease as NULL. A missing command buffer or encoder and a
-  command buffer that ends in error are logged.
+- A texture the texture cache fails to create stops the frame (upstream
+  since 6dcbe26a7a; the rewrite keeps it). A missing command buffer or
+  encoder and a command buffer that ends in error are logged.
 - The output pool hands out the same pixel buffer again, and
   CVBufferPropagateAttachments only adds keys, so the output's attachments
   are cleared first. Before, an HLG transfer function from one frame
