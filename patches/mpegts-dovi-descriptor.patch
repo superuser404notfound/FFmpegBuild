@@ -28,7 +28,7 @@ guards the LCEVC linkage descriptor, which n8.1.3 does not write, and
 the at most 13 new bytes fit the existing 32-byte margin.
 
 diff --git a/libavformat/mpegtsenc.c b/libavformat/mpegtsenc.c
-index 96cdea955e..8f2279ef6e 100644
+index f5150ce7bb..93dea22eea 100644
 --- a/libavformat/mpegtsenc.c
 +++ b/libavformat/mpegtsenc.c
 @@ -23,6 +23,7 @@
@@ -39,7 +39,7 @@ index 96cdea955e..8f2279ef6e 100644
  #include "libavutil/intreadwrite.h"
  #include "libavutil/mathematics.h"
  #include "libavutil/mem.h"
-@@ -352,6 +353,56 @@ static void put_registration_descriptor(uint8_t **q_ptr, uint32_t tag)
+@@ -360,6 +361,56 @@ static void put_registration_descriptor(uint8_t **q_ptr, uint32_t tag)
      *q_ptr = q;
  }
  
@@ -96,7 +96,7 @@ index 96cdea955e..8f2279ef6e 100644
  static int get_dvb_stream_type(AVFormatContext *s, AVStream *st)
  {
      MpegTSWrite *ts = s->priv_data;
-@@ -801,7 +852,15 @@ static int mpegts_write_pmt(AVFormatContext *s, MpegTSService *service)
+@@ -815,7 +866,15 @@ static int mpegts_write_pmt(AVFormatContext *s, MpegTSService *service)
                      break;
              }
          break;
@@ -113,8 +113,8 @@ index 96cdea955e..8f2279ef6e 100644
              if (stream_type == STREAM_TYPE_VIDEO_DIRAC) {
                  put_registration_descriptor(&q, MKTAG('d', 'r', 'a', 'c'));
              } else if (stream_type == STREAM_TYPE_VIDEO_VC1) {
-@@ -813,6 +872,7 @@ static int mpegts_write_pmt(AVFormatContext *s, MpegTSService *service)
-                 put_registration_descriptor(&q, MKTAG('A', 'V', 'S', 'V'));
+@@ -853,6 +912,7 @@ static int mpegts_write_pmt(AVFormatContext *s, MpegTSService *service)
+                 }
              }
              break;
 +        }
