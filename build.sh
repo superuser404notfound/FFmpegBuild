@@ -1554,7 +1554,8 @@ patch_ffmpeg_bwdif_videotoolbox_speed() {
     # through integer views (R8Uint to RG16Uint) instead of unorm ones, and luma runs a one-lane
     # kernel instead of a two-lane one whose second lane was thrown away. The math is unchanged,
     # so the output still equals CPU bwdif frame for frame. GPU time per 1080i NV12 field went
-    # from 0.38 to 0.17 ms on an M1 Max. Waits for FFmpeg PR 26276 before it goes upstream.
+    # from 0.38 to 0.17 ms on an M1 Max. Waits for FFmpeg PR 26276 before it goes upstream. It is a
+    # diff on top of bwdif-videotoolbox.patch: when that patch goes, rebase this one onto upstream.
     local P="${SCRIPT_DIR}/patches/bwdif-videotoolbox-speed.patch"
     if grep -q "deint_uv" "${FFMPEG_SRC}/libavfilter/metal/vf_bwdif_videotoolbox.metal"; then
         return
