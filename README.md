@@ -140,7 +140,7 @@ The frameworks that call one of Apple's required-reason APIs carry their own `Pr
 
 ## Local FFmpeg patches
 
-`build.sh` applies sixteen patches to the FFmpeg source after checkout (each documented in place; the larger ones live in `patches/`):
+`build.sh` applies seventeen patches to the FFmpeg source after checkout (each documented in place; the larger ones live in `patches/`):
 
 - **`patch_ffmpeg_yadif_videotoolbox`** (`patches/yadif-videotoolbox-one-submission.patch`): `vf_yadif_videotoolbox.m` sends each frame to the GPU once. Upstream commits a command buffer and waits for it once per plane, so an NV12 or P010 frame goes to the GPU twice and the decode thread waits twice. The planes are now dispatches in one command buffer with one wait. The output is unchanged (framemd5-identical for NV12 and P010, field and frame mode, both parities), and on an M1 a 1080p59.94 field took 1.86 ms instead of 2.34 ms (AetherEngine issue 1101).
 
@@ -173,6 +173,11 @@ The frameworks that call one of Apple's required-reason APIs carry their own `Pr
   The patch is [FFmpeg PR 26276](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/26276) as reviewed upstream, applied to n9.1 unchanged without its docs, Changelog entry and FATE tests (since 3.19.2; up to 4.0.0 it was a port to n8.1.3). Compared with 3.19.x it unpacks 10-bit samples with an integer shift, clears a reused output buffer's attachments and drops the field attachments like the yadif patch, and gives full-range NV12 a full-range output pool when the input's frames context leaves the range unspecified (before, the output buffer said video range while the samples were full range). The patch goes once the PR lands in the pinned tag.
 
   Since 4.0.0 a frame that fails on the GPU is an error for both VideoToolbox deinterlacers, and the frame is not sent. FFmpeg 9.1's yadif filter callback returns the error (`2b99c068db`). On n8.1.3 it returned nothing, so the patches wrapped the function, and a failed frame went out carrying whatever pixels the reused buffer held.
+- **`patch_ffmpeg_bwdif_videotoolbox_speed`** (`patches/bwdif-videotoolbox-speed.patch`): makes `bwdif_videotoolbox` faster without changing its output (AetherEngine issue 1193, by classicjazz). The kernel reads its sources through integer views (`R8Uint` to `RG16Uint`) instead of unorm views, so a sample is no longer converted to a float and back. Luma gets its own one-lane kernel (`deint`); before, it ran the two-lane kernel of the CbCr plane (now `deint_uv`) and threw the second lane away.
+
+  The arithmetic is unchanged and stays in floats. Output still equals CPU `bwdif` frame for frame (framemd5, testsrc2 at six sizes and woven 25i, NV12 and P010, both modes, both parities), and the four FATE `bwdif_videotoolbox` tests pass with their references unchanged. GPU time per 1080i NV12 field went from 0.38 to 0.17 ms on an M1 Max. Wall time per 1080i frame, upload and download included, went from about 6.1 to 3.7 ms on an M1. It has not been timed on an Apple TV yet.
+
+  It goes upstream as a follow-up to FFmpeg PR 26276 once that is merged.
 - **`patch_ffmpeg_vc1_frame_threads`** (`patches/vc1-frame-threads.patch`): the `vc1` and `wmv3` decoders decode with frame threads. Upstream decodes them on one thread whatever the caller asks for, because neither declares a threading capability, so AetherEngine's software path asked for frame threads and got one. With the patch VC-1 spreads over the cores, and a seek catches up sooner (AetherEngine issue 1107). `vc1image` and `wmv3image` stay single-threaded.
 
   The patch follows the MPEG-4 Part 2 decoder. A reference picture reports the macroblock rows it has finished, and every read of a reference picture waits for the rows it needs, including reads above the top edge. The field flags that B field pictures read in direct mode move from the decoder context into one buffer per reference field picture. A reference picture that fails partway reports itself finished, so no thread waits for it forever.

@@ -1549,6 +1549,23 @@ patch_ffmpeg_bwdif_videotoolbox() {
     }
 }
 
+patch_ffmpeg_bwdif_videotoolbox_speed() {
+    # AetherEngine #1193, on top of patch_ffmpeg_bwdif_videotoolbox. The kernel reads its sources
+    # through integer views (R8Uint to RG16Uint) instead of unorm ones, and luma runs a one-lane
+    # kernel instead of a two-lane one whose second lane was thrown away. The math is unchanged,
+    # so the output still equals CPU bwdif frame for frame. GPU time per 1080i NV12 field went
+    # from 0.38 to 0.17 ms on an M1 Max. Waits for FFmpeg PR 26276 before it goes upstream.
+    local P="${SCRIPT_DIR}/patches/bwdif-videotoolbox-speed.patch"
+    if grep -q "deint_uv" "${FFMPEG_SRC}/libavfilter/metal/vf_bwdif_videotoolbox.metal"; then
+        return
+    fi
+    echo "→ Patching FFmpeg: bwdif_videotoolbox integer reads, one lane for luma (AetherEngine #1193)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: bwdif_videotoolbox speed patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
 patch_ffmpeg_vc1_frame_threads() {
     # AetherEngine #1107. Upstream decodes VC-1 and WMV3 on one thread whatever the caller asks
     # for, because neither decoder declares a threading capability, so the engine's software path
@@ -1612,6 +1629,7 @@ patch_ffmpeg_matroska_byte_seek_done
 patch_ffmpeg_mpegts_dovi_descriptor
 patch_ffmpeg_mov_lazy_frag_index
 patch_ffmpeg_bwdif_videotoolbox
+patch_ffmpeg_bwdif_videotoolbox_speed
 patch_ffmpeg_vc1_frame_threads
 patch_ffmpeg_ivtc_videotoolbox
 ffmpeg_patch_stamp > "${FFMPEG_PATCH_STAMP}"
