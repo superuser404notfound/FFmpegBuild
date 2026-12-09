@@ -1,4 +1,4 @@
-From de4d3c6dacd440bfb88427d1b308e9d3e4de386d Mon Sep 17 00:00:00 2001
+From 6bbea4a8daf901bf31fbf22b1867c530114c56d1 Mon Sep 17 00:00:00 2001
 From: classicjazz <7338491+classicjazz@users.noreply.github.com>
 Date: Wed, 9 Dec 2026 08:23:09 +0100
 Subject: [PATCH] avfilter: add bwdecomb and bwdecomb_videotoolbox
@@ -17,6 +17,9 @@ kernels and calls bwdif_videotoolbox's own deint and deint_uv kernels
 from that filter's metallib, in one command buffer per field. NV12 and
 P010. Its output equals bwdecomb's on the same frames, and psf=0 equals
 bwdif.
+
+FFmpegBuild: the compute encoder is ended before a texture failure
+leaves the field, as bwdif_videotoolbox does.
 ---
  configure                                     |   1 +
  libavfilter/Makefile                          |   6 +
@@ -26,9 +29,9 @@ bwdif.
  libavfilter/bwdecomb_template.c               | 186 +++++
  .../metal/vf_bwdecomb_videotoolbox.metal      | 412 +++++++++++
  libavfilter/vf_bwdecomb.c                     | 660 ++++++++++++++++++
- libavfilter/vf_bwdecomb_videotoolbox.m        | 608 ++++++++++++++++
+ libavfilter/vf_bwdecomb_videotoolbox.m        | 609 ++++++++++++++++
  libavfilter/x86/Makefile                      |   1 +
- 10 files changed, 1965 insertions(+)
+ 10 files changed, 1966 insertions(+)
  create mode 100644 libavfilter/bwdecomb_clock.h
  create mode 100644 libavfilter/bwdecomb_template.c
  create mode 100644 libavfilter/metal/vf_bwdecomb_videotoolbox.metal
@@ -1462,10 +1465,10 @@ index 0000000..b7d6ae3
 +};
 diff --git a/libavfilter/vf_bwdecomb_videotoolbox.m b/libavfilter/vf_bwdecomb_videotoolbox.m
 new file mode 100644
-index 0000000..e69238a
+index 0000000..2268f05
 --- /dev/null
 +++ b/libavfilter/vf_bwdecomb_videotoolbox.m
-@@ -0,0 +1,608 @@
+@@ -0,0 +1,609 @@
 +/*
 + * bwdecomb for VideoToolbox frames, with Metal
 + *
@@ -1667,6 +1670,7 @@ index 0000000..e69238a
 +            tex[pl][3] = ff_metal_texture_from_pixbuf(ctx, s->textureCache, dst_buf, pl, s->dst_format[pl]);
 +            for (int i = 0; i < 4; i++) {
 +                if (!tex[pl][i]) {
++                    [enc endEncoding];
 +                    ret = AVERROR_EXTERNAL;
 +                    goto end;
 +                }

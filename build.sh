@@ -527,7 +527,7 @@ COMMON_FLAGS=(
     # it explicitly. The .metal kernel compiles at build time via
     # --metalcc / --metallib, overridden per slice in build_one.
     --enable-filter=bwdif_videotoolbox --enable-filter=yadif_videotoolbox --enable-filter=hwupload
-    # bwdecomb_videotoolbox (patch_ffmpeg_bwdecomb_videotoolbox, AetherEngine #1230): an opt-in
+    # bwdecomb_videotoolbox (patch_ffmpeg_bwdecomb_videotoolbox, AetherEngine #1230) is an opt-in
     # replacement for bwdif_videotoolbox that weaves blocks whose fields belong to one picture.
     # It links bwdif_videotoolbox's metallib, so it needs that filter's patches.
     --enable-filter=bwdecomb_videotoolbox
@@ -1573,12 +1573,13 @@ patch_ffmpeg_bwdif_videotoolbox_speed() {
 
 patch_ffmpeg_bwdecomb_videotoolbox() {
     # AetherEngine #1230, on top of patch_ffmpeg_bwdif_videotoolbox_speed. Adds bwdecomb and
-    # bwdecomb_videotoolbox: bwdif, plus a per-block check that weaves a block's own two fields
-    # back together where they come from one picture (30p shows and progressive series sent as
-    # fields, film with offset field pairs). Every other block keeps bwdif's output. The GPU filter
-    # loads bwdif_videotoolbox's metallib and looks up its deint / deint_uv kernels by name, and
-    # carries a copy of bwdif's deintParams struct: a change to either in the bwdif patches has to
+    # bwdecomb_videotoolbox, which are bwdif plus a per-block check that weaves a block's own two
+    # fields back together where they come from one picture (30p shows and progressive series sent
+    # as fields, film with offset field pairs). Every other block keeps bwdif's output. The GPU
+    # filter loads bwdif_videotoolbox's metallib, looks up its deint / deint_uv kernels by name and
+    # carries a copy of bwdif's deintParams struct. A change to either in the bwdif patches has to
     # be made here too, and only the equality check in Tests/bwdecomb-videotoolbox/ catches it.
+    # The kernels sum with simd_sum, so the filter runs only on Apple7 (A14+) and Mac2 GPUs.
     local P="${SCRIPT_DIR}/patches/bwdecomb-videotoolbox.patch"
     if [[ -f "${FFMPEG_SRC}/libavfilter/vf_bwdecomb_videotoolbox.m" ]]; then
         return
