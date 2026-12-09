@@ -527,6 +527,10 @@ COMMON_FLAGS=(
     # it explicitly. The .metal kernel compiles at build time via
     # --metalcc / --metallib, overridden per slice in build_one.
     --enable-filter=bwdif_videotoolbox --enable-filter=yadif_videotoolbox --enable-filter=hwupload
+    # bwdecomb_videotoolbox (patch_ffmpeg_bwdecomb_videotoolbox, AetherEngine #1230): an opt-in
+    # replacement for bwdif_videotoolbox that weaves blocks whose fields belong to one picture.
+    # It links bwdif_videotoolbox's metallib, so it needs that filter's patches.
+    --enable-filter=bwdecomb_videotoolbox
     --enable-metal
     --enable-videotoolbox --enable-audiotoolbox
     --enable-libdav1d
@@ -1567,6 +1571,25 @@ patch_ffmpeg_bwdif_videotoolbox_speed() {
     }
 }
 
+patch_ffmpeg_bwdecomb_videotoolbox() {
+    # AetherEngine #1230, on top of patch_ffmpeg_bwdif_videotoolbox_speed. Adds bwdecomb and
+    # bwdecomb_videotoolbox: bwdif, plus a per-block check that weaves a block's own two fields
+    # back together where they come from one picture (30p shows and progressive series sent as
+    # fields, film with offset field pairs). Every other block keeps bwdif's output. The GPU filter
+    # loads bwdif_videotoolbox's metallib and looks up its deint / deint_uv kernels by name, and
+    # carries a copy of bwdif's deintParams struct: a change to either in the bwdif patches has to
+    # be made here too, and only the equality check in Tests/bwdecomb-videotoolbox/ catches it.
+    local P="${SCRIPT_DIR}/patches/bwdecomb-videotoolbox.patch"
+    if [[ -f "${FFMPEG_SRC}/libavfilter/vf_bwdecomb_videotoolbox.m" ]]; then
+        return
+    fi
+    echo "→ Patching FFmpeg: bwdecomb_videotoolbox, bwdif that weaves fields from one picture (AetherEngine #1230)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: bwdecomb_videotoolbox patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
 patch_ffmpeg_vc1_frame_threads() {
     # AetherEngine #1107. Upstream decodes VC-1 and WMV3 on one thread whatever the caller asks
     # for, because neither decoder declares a threading capability, so the engine's software path
@@ -1631,6 +1654,7 @@ patch_ffmpeg_mpegts_dovi_descriptor
 patch_ffmpeg_mov_lazy_frag_index
 patch_ffmpeg_bwdif_videotoolbox
 patch_ffmpeg_bwdif_videotoolbox_speed
+patch_ffmpeg_bwdecomb_videotoolbox
 patch_ffmpeg_vc1_frame_threads
 patch_ffmpeg_ivtc_videotoolbox
 ffmpeg_patch_stamp > "${FFMPEG_PATCH_STAMP}"
