@@ -198,7 +198,7 @@ The frameworks that call one of Apple's required-reason APIs carry their own `Pr
   The patch is [FFmpeg PR 26273](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/26273) as of its fifth review round (`8a20a7c021`), ported to n8.1.3 without its LoongArch fix and its FATE tests. The same patch applies to n9.1 unchanged. It goes once the PR lands in the pinned tag.
 - **`patch_ffmpeg_ivtc_videotoolbox`** (`patches/ivtc-videotoolbox.patch`): adds `fieldmatch_videotoolbox` and `decimate_videotoolbox`, inverse telecine as Metal compute kernels over VideoToolbox frames (AetherEngine issue 1108). CPU `fieldmatch` is plain C on one thread, and its comb test branches on every pixel, so grainy film costs several times what clean film does. AetherEngine runs both stages after the upload with these filters.
 
-  The kernels do the per-pixel passes of `vf_fieldmatch.c` (the field difference map, the match sums, the comb mask and its block counts, the scene change sum, the woven output frame) and of `vf_decimate.c` (the block differences) on the same 8-bit integers, and return sums per thread. The CPU adds them in 64 bits and runs the CPU filters' decision code unchanged. Output equals CPU `fieldmatch,decimate` frame for frame, timestamps, matches, combed flags and drops included (80 combinations of 8 clips and 10 option sets, 480 to 1080, on the reporter's M1 Max; 63 of them repeated on an M1). `fieldmatch_videotoolbox` scores every candidate in one GPU pass, so a frame costs one wait, plus one for a woven output frame. `decimate_videotoolbox` waits once per cycle, because its metrics are read only when the cycle is complete. Matched and kept frames go out by reference. A woven frame comes from the output pool, whose buffer is reused, so its attachments are cleared before it takes the source frame's (since 3.19.2; before, an earlier frame's color tags could stay on it).
+  The kernels do the per-pixel passes of `vf_fieldmatch.c` (the field difference map, the match sums, the comb mask and its block counts, the scene change sum, the woven output frame) and of `vf_decimate.c` (the block differences) on the same 8-bit integers, and return partial sums (per thread, or per group with the speed patch below). The CPU adds them in 64 bits and runs the CPU filters' decision code unchanged. Output equals CPU `fieldmatch,decimate` frame for frame, timestamps, matches, combed flags and drops included (80 combinations of 8 clips and 10 option sets, 480 to 1080, on the reporter's M1 Max; 63 of them repeated on an M1). `fieldmatch_videotoolbox` scores every candidate in one GPU pass, so a frame costs one wait, plus one for a woven output frame. `decimate_videotoolbox` waits once per cycle, because its metrics are read only when the cycle is complete. Matched and kept frames go out by reference. A woven frame comes from the output pool, whose buffer is reused, so its attachments are cleared before it takes the source frame's (since 3.19.2; before, an earlier frame's color tags could stay on it).
 
   Cost of AetherEngine's chain (`fieldmatch=order=auto:combmatch=full,decimate`, upload, `bwdif_videotoolbox`) against the same chain with these filters, per input frame on an M1, raw input, one filter thread, user plus system time:
 
@@ -216,6 +216,31 @@ The frameworks that call one of Apple's required-reason APIs carry their own `Pr
   Supported: NV12, `fieldmatch` modes `pc`, `pc_n` (default) and `pc_u`, `combmatch` none, sc and full, `chroma=0`. Refused when the graph is configured: other pixel formats, `ppsrc`, `combdbg`, `chroma=1`, the `pcn` and `ub` modes, frames smaller than 32x16, and frame heights that are not a multiple of 4 (on a plane with an odd number of rows, `vf_fieldmatch.c` reads a row it never wrote, so its result cannot be reproduced). Not proposed upstream yet.
 
   The GPU filters carry copies of the CPU filters' decision code, so an FFmpeg tag bump can change one side and not the other while the patch still applies. `Tests/ivtc-videotoolbox/` holds the equality checks to run after every such bump (macOS only, they need the GPU).
+- **`patch_ffmpeg_ivtc_videotoolbox_speed`** (`patches/ivtc-videotoolbox-speed.patch`): makes `fieldmatch_videotoolbox` and `decimate_videotoolbox` faster without changing their output (AetherEngine issue 1243, by classicjazz). It is a diff on top of `patches/ivtc-videotoolbox.patch`. Five changes:
+
+  | Change | Before | After |
+  |---|---|---|
+  | `match_sums` | one thread per 64 columns of a row | one thread per pixel, the six sums added per 32x8 group in threadgroup memory |
+  | `comb_count` | a separate `comb_mask` pass into a mask buffer per candidate | the mask of a 32x32 tile built and counted in threadgroup memory, one atomic add per half-block |
+  | `diff_map`, `luma_diff`, `weave` | the helper's 1024-thread groups | whole 32x8 groups |
+  | decimate `block_diff` | one thread per half-block | one 32-thread group per half-block |
+  | woven frames | a second command buffer and wait | the weave for the match made one cycle back is encoded with the measuring pass and used if the decision picks the same match |
+
+  Every sum stays an integer, so the totals, and with them every match, combed flag and drop, are unchanged. `Tests/ivtc-videotoolbox/matrix.sh` now also runs three option sets aimed at the comb tiles and three clips whose sizes are not whole groups or tiles: 129 of 130 cases identical to CPU `fieldmatch,decimate` on an M1 (the 130th is refused by the CPU filter too).
+
+  Wall time per input frame of `hwupload,fieldmatch_videotoolbox,decimate_videotoolbox`, upload subtracted, measured by the reporter on an M1 Max:
+
+  | Source | Before | After |
+  |---|---|---|
+  | 480i 3:2 test pattern, clean | 0.90 ms | 0.53 ms |
+  | 480i 3:2 test pattern, noisy | 1.03 ms | 0.58 ms |
+  | 576i 3:2 test pattern | 0.89 ms | 0.56 ms |
+  | 1080i 3:2 test pattern | 2.36 ms | 1.57 ms |
+  | 1080i off-air capture (real interlace) | 2.48 ms | 1.70 ms |
+
+  A rerun on an M1 was not conclusive: there, reading the raw input swings more between rounds than the filters' whole cost, so these are the only numbers.
+
+  Two changes from the review here: the comb count buffers are zeroed before each frame's dispatch, not after the read, so a command buffer that fails cannot leave partial counts for the next frame; and a weave guess that gets no output frame is skipped instead of failing the frame. Every pipeline needs 256 threads per group and at most 6 KB of threadgroup memory, which init checks. A device that offers less refuses the filter at init, and AetherEngine then runs the cadence filters on the CPU. Not timed on an Apple TV yet.
 - **`patch_ffmpeg_matroska_tts`**: `matroskadec.c` logs a warning when a Matroska track carries a `TrackTimestampScale` other than 1.0. Timestamp behavior stays exactly as upstream implements it, which is what RFC 9559 specifies (block timestamps and BlockDuration are Track Ticks). The element is deprecated (maxver 3) and many readers ignore it, so a file carrying it may have been authored against such readers and mistime silently; the warning surfaces that condition (AetherEngine issue 145). Until 2.1.x this patch clamped TTS to 1.0; the clamp rested on a wrong reading of the RFC and was dropped after upstream review (FFmpeg PR 23852).
 
 ### Patches that went upstream

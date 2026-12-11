@@ -1633,6 +1633,25 @@ patch_ffmpeg_ivtc_videotoolbox() {
     }
 }
 
+patch_ffmpeg_ivtc_videotoolbox_speed() {
+    # AetherEngine #1243, on top of patch_ffmpeg_ivtc_videotoolbox. Same output from
+    # fieldmatch_videotoolbox and decimate_videotoolbox in less time. match_sums and decimate's
+    # block_diff add their sums per threadgroup instead of per thread, comb_count builds and counts
+    # the comb mask in threadgroup memory (comb_mask is gone), the other kernels run in whole 32x8
+    # groups, and the weave for the match made one cycle back is encoded with the measuring pass and
+    # used when the decision agrees. Every sum stays an integer, so every match, combed flag and drop
+    # is unchanged (Tests/ivtc-videotoolbox). It is a diff on top of ivtc-videotoolbox.patch.
+    local P="${SCRIPT_DIR}/patches/ivtc-videotoolbox-speed.patch"
+    if ! grep -q "comb_mask" "${FFMPEG_SRC}/libavfilter/metal/vf_fieldmatch_videotoolbox.metal"; then
+        return
+    fi
+    echo "→ Patching FFmpeg: fieldmatch/decimate_videotoolbox group sums, weave in the measuring pass (AetherEngine #1243)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: ivtc_videotoolbox speed patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
 echo "╔══════════════════════════════════════╗"
 echo "║  FFmpegBuild: FFmpeg + dav1d (AV1)  ║"
 echo "║  VideoToolbox HW + Metal ready      ║"
@@ -1658,6 +1677,7 @@ patch_ffmpeg_bwdif_videotoolbox_speed
 patch_ffmpeg_bwdecomb_videotoolbox
 patch_ffmpeg_vc1_frame_threads
 patch_ffmpeg_ivtc_videotoolbox
+patch_ffmpeg_ivtc_videotoolbox_speed
 ffmpeg_patch_stamp > "${FFMPEG_PATCH_STAMP}"
 fetch_dav1d
 fetch_zimg
