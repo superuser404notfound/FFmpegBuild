@@ -1652,6 +1652,37 @@ patch_ffmpeg_ivtc_videotoolbox_speed() {
     }
 }
 
+patch_ffmpeg_ac3dsp_aarch64_gpl_out() {
+    # FFmpegBuild #16. libavcodec/aarch64/ac3dsp_init_aarch64.c and ac3dsp_neon.S carry a
+    # GPL-2.0-or-later header, and upstream builds them into every aarch64 libavcodec with AC-3
+    # in it, --enable-gpl or not. This build ships LGPL only, so both stay out, the way patch_zvbi
+    # keeps libzvbi's GPL files out. Only the AC-3 and E-AC-3 encoders called them; the decoders
+    # use the C functions either way. The encoders now run ac3dsp.c's C versions: a 10 min 5.1
+    # E-AC-3 encode took 1.98 s instead of 1.87 s on one M-series core (n9.1).
+    local P="${SCRIPT_DIR}/patches/ac3dsp-aarch64-gpl-out.patch"
+    grep -q "ac3dsp_init_aarch64.o" "${FFMPEG_SRC}/libavcodec/aarch64/Makefile" || return
+    echo "→ Patching FFmpeg: leaving out the GPL-headed aarch64 ac3dsp files (FFmpegBuild #16)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: ac3dsp aarch64 patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
+patch_ffmpeg_crc_aarch64_lgpl() {
+    # FFmpegBuild #16. libavutil/aarch64/crc.S came with a GPL header by mistake; FFmpeg relicensed
+    # it to LGPL-2.1-or-later with both authors' consent on 2026-12-07 (master 2f2d6f21eb,
+    # release/9.1 f808c539ae, PR 26672 / 26683), after n9.1 was tagged. The patch is that commit,
+    # a header change only. Drop it once the pinned tag carries the change.
+    local F="${FFMPEG_SRC}/libavutil/aarch64/crc.S"
+    local P="${SCRIPT_DIR}/patches/crc-aarch64-lgpl-header.patch"
+    grep -q "GNU Lesser General Public" "${F}" && return
+    echo "→ Patching FFmpeg: crc.S under its LGPL header, as upstream relicensed it (FFmpegBuild #16)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: crc.S header patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
 echo "╔══════════════════════════════════════╗"
 echo "║  FFmpegBuild: FFmpeg + dav1d (AV1)  ║"
 echo "║  VideoToolbox HW + Metal ready      ║"
@@ -1678,6 +1709,8 @@ patch_ffmpeg_bwdecomb_videotoolbox
 patch_ffmpeg_vc1_frame_threads
 patch_ffmpeg_ivtc_videotoolbox
 patch_ffmpeg_ivtc_videotoolbox_speed
+patch_ffmpeg_ac3dsp_aarch64_gpl_out
+patch_ffmpeg_crc_aarch64_lgpl
 ffmpeg_patch_stamp > "${FFMPEG_PATCH_STAMP}"
 fetch_dav1d
 fetch_zimg

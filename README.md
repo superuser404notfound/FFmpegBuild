@@ -140,7 +140,7 @@ The frameworks that call one of Apple's required-reason APIs carry their own `Pr
 
 ## Local FFmpeg patches
 
-`build.sh` applies seventeen patches to the FFmpeg source after checkout (each documented in place; the larger ones live in `patches/`):
+`build.sh` applies twenty-one patches to the FFmpeg source after checkout (each documented in place; the larger ones live in `patches/`):
 
 - **`patch_ffmpeg_yadif_videotoolbox`** (`patches/yadif-videotoolbox-one-submission.patch`): `vf_yadif_videotoolbox.m` sends each frame to the GPU once. Upstream commits a command buffer and waits for it once per plane, so an NV12 or P010 frame goes to the GPU twice and the decode thread waits twice. The planes are now dispatches in one command buffer with one wait. The output is unchanged (framemd5-identical for NV12 and P010, field and frame mode, both parities), and on an M1 a 1080p59.94 field took 1.86 ms instead of 2.34 ms (AetherEngine issue 1101).
 
@@ -244,6 +244,8 @@ The frameworks that call one of Apple's required-reason APIs carry their own `Pr
 
   `fieldmatch_videotoolbox` needs 256 threads per group, `decimate_videotoolbox` 32, and neither more than 6 KB of threadgroup memory. Init checks both. A device that offers less refuses the filter, and AetherEngine then runs the cadence filters on the CPU. Not timed on an Apple TV yet.
 - **`patch_ffmpeg_matroska_tts`**: `matroskadec.c` logs a warning when a Matroska track carries a `TrackTimestampScale` other than 1.0. Timestamp behavior stays exactly as upstream implements it, which is what RFC 9559 specifies (block timestamps and BlockDuration are Track Ticks). The element is deprecated (maxver 3) and many readers ignore it, so a file carrying it may have been authored against such readers and mistime silently; the warning surfaces that condition (AetherEngine issue 145). Until 2.1.x this patch clamped TTS to 1.0; the clamp rested on a wrong reading of the RFC and was dropped after upstream review (FFmpeg PR 23852).
+- **`patch_ffmpeg_ac3dsp_aarch64_gpl_out`** (`patches/ac3dsp-aarch64-gpl-out.patch`): leaves `libavcodec/aarch64/ac3dsp_init_aarch64.c` and `ac3dsp_neon.S` out of the build. Both carry a GPL-2.0-or-later header, and upstream compiles them into every aarch64 libavcodec that has AC-3 in it, without `--enable-gpl` (FFmpegBuild issue 16). Only the AC-3 and E-AC-3 encoders used them, and they now run the C versions in `ac3dsp.c`. A 10 minute 5.1 E-AC-3 encode took 1.98 s instead of 1.87 s on one M-series core. The decoders run the same code as before.
+- **`patch_ffmpeg_crc_aarch64_lgpl`** (`patches/crc-aarch64-lgpl-header.patch`): puts `libavutil/aarch64/crc.S` under the LGPL-2.1-or-later header it has upstream since 2026-12-07. It was added with a GPL header by mistake, and FFmpeg relicensed it with both authors' consent (master `2f2d6f21eb`, release/9.1 `f808c539ae`) after n9.1 was tagged. The patch is that commit, a header change only, and goes once the pinned tag carries it.
 
 ### Patches that went upstream
 
@@ -326,7 +328,9 @@ This package is vibe-coded, assembled and maintained by [Vincent Herbst](https:/
 | libzvbi (library sources) | LGPL-2.0-or-later, `ure.c` MIT |
 | Build scripts / SPM stubs (this repo) | LGPL-2.1-or-later |
 
-libzvbi's three GPL-2 source files (`packet-830.c`, `pdc.c`, `exp-vtx.c`) are **excluded from the build** and the two referenced entry points are replaced with LGPL stubs (`build.sh`, `patch_zvbi`), so the shipped binaries contain no GPL code. All license texts live in [LICENSES/](LICENSES/).
+libzvbi's three GPL-2 source files (`packet-830.c`, `pdc.c`, `exp-vtx.c`) are **excluded from the build** and the two referenced entry points are replaced with LGPL stubs (`build.sh`, `patch_zvbi`).
+
+FFmpeg's own tree has GPL-headed files outside `--enable-gpl` too. The two aarch64 ac3dsp files are left out (`patch_ffmpeg_ac3dsp_aarch64_gpl_out`), and `libavutil/aarch64/crc.S` carries the LGPL header FFmpeg relicensed it to (`patch_ffmpeg_crc_aarch64_lgpl`). With both, the shipped binaries contain no GPL code (FFmpegBuild issue 16; releases up to 4.1.0 still contain those three files). All license texts live in [LICENSES/](LICENSES/).
 
 ### Shipping in an App Store app
 
