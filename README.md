@@ -226,7 +226,7 @@ The frameworks that call one of Apple's required-reason APIs carry their own `Pr
   | decimate `block_diff` | one thread per half-block | one 32-thread group per half-block |
   | woven frames | a second command buffer and wait | the weave for the match made one cycle back is encoded with the measuring pass and used if the decision picks the same match |
 
-  Every sum stays an integer, so the totals, and with them every match, combed flag and drop, are unchanged. `Tests/ivtc-videotoolbox/matrix.sh` now also runs three option sets aimed at the comb tiles and three clips whose sizes are not whole groups or tiles: 129 of 130 cases identical to CPU `fieldmatch,decimate` on an M1 (the 130th is refused by the CPU filter too).
+  Every sum stays an integer, so the totals, and with them every match, combed flag and drop, are unchanged. `Tests/ivtc-videotoolbox/matrix.sh` now also runs three option sets aimed at the comb tiles and three clips whose sizes are not whole groups or tiles. On an M1, 129 of 130 cases are identical to CPU `fieldmatch,decimate`, and the CPU filter refuses the 130th too.
 
   Wall time per input frame of `hwupload,fieldmatch_videotoolbox,decimate_videotoolbox`, upload subtracted, measured by the reporter on an M1 Max:
 
@@ -238,9 +238,11 @@ The frameworks that call one of Apple's required-reason APIs carry their own `Pr
   | 1080i 3:2 test pattern | 2.36 ms | 1.57 ms |
   | 1080i off-air capture (real interlace) | 2.48 ms | 1.70 ms |
 
-  A rerun on an M1 was not conclusive: there, reading the raw input swings more between rounds than the filters' whole cost, so these are the only numbers.
+  A rerun on an M1 was not conclusive. Reading the raw input swung more between rounds than the filters' whole cost, so these are the only numbers.
 
-  Two changes from the review here: the comb count buffers are zeroed before each frame's dispatch, not after the read, so a command buffer that fails cannot leave partial counts for the next frame; and a weave guess that gets no output frame is skipped instead of failing the frame. Every pipeline needs 256 threads per group and at most 6 KB of threadgroup memory, which init checks. A device that offers less refuses the filter at init, and AetherEngine then runs the cadence filters on the CPU. Not timed on an Apple TV yet.
+  The FFmpegBuild review changed three things. The comb count buffers are zeroed before each frame's dispatch, not after the read, so a command buffer that fails cannot leave partial counts for the next frame. A weave guess that gets no output frame is skipped instead of failing the frame. And the init check of each pipeline's threadgroup memory allows a few bytes of compiler padding, so another GPU's compiler cannot refuse the filter by rounding differently.
+
+  `fieldmatch_videotoolbox` needs 256 threads per group, `decimate_videotoolbox` 32, and neither more than 6 KB of threadgroup memory. Init checks both. A device that offers less refuses the filter, and AetherEngine then runs the cadence filters on the CPU. Not timed on an Apple TV yet.
 - **`patch_ffmpeg_matroska_tts`**: `matroskadec.c` logs a warning when a Matroska track carries a `TrackTimestampScale` other than 1.0. Timestamp behavior stays exactly as upstream implements it, which is what RFC 9559 specifies (block timestamps and BlockDuration are Track Ticks). The element is deprecated (maxver 3) and many readers ignore it, so a file carrying it may have been authored against such readers and mistime silently; the warning surfaces that condition (AetherEngine issue 145). Until 2.1.x this patch clamped TTS to 1.0; the clamp rested on a wrong reading of the RFC and was dropped after upstream review (FFmpeg PR 23852).
 
 ### Patches that went upstream

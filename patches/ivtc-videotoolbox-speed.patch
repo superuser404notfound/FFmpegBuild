@@ -40,7 +40,9 @@ to 0.56, 1080i 2.36 to 1.57 (synthetic 3:2 clips); the off-air 1080i capture
 FFmpegBuild review: the count buffers are zeroed before the dispatch instead
 of after the read, so a command buffer that fails cannot leave partial counts
 for the next frame; and a weave guess that gets no frame or texture is
-skipped instead of failing the frame. The matrix, every set on 1080 and on
+skipped instead of failing the frame; and the threadgroup memory check
+allows a few bytes of compiler padding (64 in fieldmatch, 32 in decimate)
+while a different TGX, TGY, CTH or BDN is still refused. The matrix, every set on 1080 and on
 714x484, 1442x1084 and 40x20, and the three extra sets on every clip: 129 of
 130 identical (the 130th, 40x20 with 128x64 blocks, is refused by the CPU
 filter too).
@@ -414,7 +416,7 @@ index cbeee54..3f8208a 100644
  
  /* Must match struct fmvt_luma_diff_params in vf_fieldmatch_videotoolbox.m. */
 diff --git a/libavfilter/vf_decimate_videotoolbox.m b/libavfilter/vf_decimate_videotoolbox.m
-index 7bf3899..806afd0 100644
+index 7bf3899..f178d84 100644
 --- a/libavfilter/vf_decimate_videotoolbox.m
 +++ b/libavfilter/vf_decimate_videotoolbox.m
 @@ -99,6 +99,11 @@
@@ -443,7 +445,7 @@ index 7bf3899..806afd0 100644
              }
              [enc endEncoding];
              [buffer commit];
-@@ -482,6 +488,20 @@ static av_cold int do_init(AVFilterContext *ctx) API_AVAILABLE(macos(10.11), ios
+@@ -482,6 +488,22 @@ static av_cold int do_init(AVFilterContext *ctx) API_AVAILABLE(macos(10.11), ios
                 err ? err.description.UTF8String : "unknown");
          goto fail;
      }
@@ -452,12 +454,14 @@ index 7bf3899..806afd0 100644
 +        goto fail;
 +    }
 +    if (@available(macOS 10.13, iOS 11.0, tvOS 11.0, *)) {
-+        /* One uint per thread; another size means the .metal file has another BDN. */
++        /* One uint per thread. A compiler on another GPU may pad it a little;
++         * another BDN in the .metal file moves the size by 64 bytes or more. */
++        const NSUInteger want = BDN * sizeof(uint32_t);
 +        const NSUInteger have = ((id<MTLComputePipelineState>)dm->mtlPipeline).staticThreadgroupMemoryLength;
-+        if (have != FFALIGN(BDN * sizeof(uint32_t), 16)) {
++        if (have < want || have > want + 32) {
 +            av_log(ctx, AV_LOG_ERROR, "Metal pipeline block_diff holds %lu bytes of threadgroup memory, not %lu: "
 +                   "BDN differs from the .metal file\n",
-+                   (unsigned long)have, (unsigned long)FFALIGN(BDN * sizeof(uint32_t), 16));
++                   (unsigned long)have, (unsigned long)want);
 +            goto fail;
 +        }
 +    }
@@ -465,7 +469,7 @@ index 7bf3899..806afd0 100644
      dm->mtlQueue = device.newCommandQueue;
      if (!dm->mtlQueue) {
 diff --git a/libavfilter/vf_fieldmatch_videotoolbox.m b/libavfilter/vf_fieldmatch_videotoolbox.m
-index f120ddd..6e7a01f 100644
+index f120ddd..dc0b10b 100644
 --- a/libavfilter/vf_fieldmatch_videotoolbox.m
 +++ b/libavfilter/vf_fieldmatch_videotoolbox.m
 @@ -13,6 +13,10 @@
@@ -540,7 +544,7 @@ index f120ddd..6e7a01f 100644
 -    id maskBuf[MAX_CAND];           ///< comb mask per candidate
      id matchBuf[2];                 ///< match_sums partials per plane
 -    id combBuf[MAX_CAND];           ///< comb_count half-blocks per candidate
-+    id combBuf[MAX_CAND];           ///< comb_count half-blocks per candidate, zero between frames
++    id combBuf[MAX_CAND];           ///< comb_count half-blocks per candidate, zeroed before each dispatch
      id lumaBuf[2];                  ///< luma_diff partials: prv-src, src-nxt
      void *textureCache;             ///< CVMetalTextureCacheRef
 +
@@ -910,7 +914,7 @@ index f120ddd..6e7a01f 100644
  
      device = MTLCreateSystemDefaultDevice();
      fm->mtlDevice = device;
-@@ -864,6 +955,33 @@ static av_cold int do_init(AVFilterContext *ctx) API_AVAILABLE(macos(10.11), ios
+@@ -864,6 +955,35 @@ static av_cold int do_init(AVFilterContext *ctx) API_AVAILABLE(macos(10.11), ios
                     kernel_names[i].UTF8String, err ? err.description.UTF8String : "unknown");
              goto fail;
          }
@@ -934,17 +938,19 @@ index f120ddd..6e7a01f 100644
 +                       kernel_names[i].UTF8String);
 +                goto fail;
 +            }
-+            if (have != FFALIGN(want, 16)) {
++            /* A compiler on another GPU may pad each array a little; a
++             * different TGX, TGY or CTH moves the size by 512 bytes or more. */
++            if (have < want || have > want + 64) {
 +                av_log(ctx, AV_LOG_ERROR, "Metal pipeline %s holds %lu bytes of threadgroup memory, not %lu: "
 +                       "TGX, TGY or CTH differ from the .metal file\n",
-+                       kernel_names[i].UTF8String, (unsigned long)have, (unsigned long)FFALIGN(want, 16));
++                       kernel_names[i].UTF8String, (unsigned long)have, (unsigned long)want);
 +                goto fail;
 +            }
 +        }
      }
  
      fm->mtlQueue = device.newCommandQueue;
-@@ -951,7 +1069,8 @@ static int do_config_input(AVFilterLink *inlink) API_AVAILABLE(macos(10.11), ios
+@@ -951,7 +1071,8 @@ static int do_config_input(AVFilterLink *inlink) API_AVAILABLE(macos(10.11), ios
           * build_diff_map at y < height - 2. fbase is 1 or 2, so on the even plane
           * heights accepted above both loops run (height - 3) / 2 times. */
          pl->nk = (pl->h - 3) / 2;
@@ -954,7 +960,7 @@ index f120ddd..6e7a01f 100644
      }
      fm->luma_nseg = (w + SEG - 1) / SEG;
  
-@@ -970,7 +1089,7 @@ static int do_config_input(AVFilterLink *inlink) API_AVAILABLE(macos(10.11), ios
+@@ -970,7 +1091,7 @@ static int do_config_input(AVFilterLink *inlink) API_AVAILABLE(macos(10.11), ios
          const FMVTPlane *pl = &fm->plane[p];
          fm->mapBuf[p] = [device newBufferWithLength:pl->w * pl->h * pl->channels
                                              options:MTLResourceStorageModePrivate];
@@ -963,7 +969,7 @@ index f120ddd..6e7a01f 100644
                                                options:MTLResourceStorageModeShared];
          fm->lumaBuf[p] = [device newBufferWithLength:fm->luma_nseg * h * sizeof(uint32_t)
                                               options:MTLResourceStorageModeShared];
-@@ -978,11 +1097,11 @@ static int do_config_input(AVFilterLink *inlink) API_AVAILABLE(macos(10.11), ios
+@@ -978,11 +1099,11 @@ static int do_config_input(AVFilterLink *inlink) API_AVAILABLE(macos(10.11), ios
              return AVERROR(ENOMEM);
      }
      for (int c = 0; c < MAX_CAND; c++) {
