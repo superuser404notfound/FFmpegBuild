@@ -1652,18 +1652,19 @@ patch_ffmpeg_ivtc_videotoolbox_speed() {
     }
 }
 
-patch_ffmpeg_ac3dsp_aarch64_gpl_out() {
-    # FFmpegBuild #16. libavcodec/aarch64/ac3dsp_init_aarch64.c and ac3dsp_neon.S carry a
-    # GPL-2.0-or-later header, and upstream builds them into every aarch64 libavcodec with AC-3
-    # in it, --enable-gpl or not. This build ships LGPL only, so both stay out, the way patch_zvbi
-    # keeps libzvbi's GPL files out. Only the AC-3 and E-AC-3 encoders called them; the decoders
-    # use the C functions either way. The encoders now run ac3dsp.c's C versions: a 10 min 5.1
-    # E-AC-3 encode took 1.98 s instead of 1.87 s on one M-series core (n9.1).
-    local P="${SCRIPT_DIR}/patches/ac3dsp-aarch64-gpl-out.patch"
-    grep -q "ac3dsp_init_aarch64.o" "${FFMPEG_SRC}/libavcodec/aarch64/Makefile" || return
-    echo "→ Patching FFmpeg: leaving out the GPL-headed aarch64 ac3dsp files (FFmpegBuild #16)"
+patch_ffmpeg_ac3dsp_aarch64_lgpl() {
+    # FFmpegBuild #16. libavcodec/aarch64/ac3dsp_init_aarch64.c and ac3dsp_neon.S came with a
+    # GPL header by mistake, and upstream builds them into every aarch64 libavcodec with AC-3 in
+    # it. Their author relicensed both to LGPL-2.1-or-later on master (6fa44faf5d, 2026-12-11,
+    # FFmpeg issue 26797), after n9.1 was tagged. The patch is that commit, a header change only.
+    # 4.1.1 left both files out instead, which cost the AC-3 and E-AC-3 encoders their NEON code.
+    # Drop it once the pinned tag carries the change.
+    local F="${FFMPEG_SRC}/libavcodec/aarch64/ac3dsp_neon.S"
+    local P="${SCRIPT_DIR}/patches/ac3dsp-aarch64-lgpl-header.patch"
+    grep -q "GNU Lesser General Public" "${F}" && return
+    echo "→ Patching FFmpeg: aarch64 ac3dsp under its LGPL header, as upstream relicensed it (FFmpegBuild #16)"
     git -C "${FFMPEG_SRC}" apply "${P}" || {
-        echo "ERROR: ac3dsp aarch64 patch did not apply (upstream source changed?)"
+        echo "ERROR: ac3dsp aarch64 header patch did not apply (upstream source changed?)"
         exit 1
     }
 }
@@ -1709,7 +1710,7 @@ patch_ffmpeg_bwdecomb_videotoolbox
 patch_ffmpeg_vc1_frame_threads
 patch_ffmpeg_ivtc_videotoolbox
 patch_ffmpeg_ivtc_videotoolbox_speed
-patch_ffmpeg_ac3dsp_aarch64_gpl_out
+patch_ffmpeg_ac3dsp_aarch64_lgpl
 patch_ffmpeg_crc_aarch64_lgpl
 ffmpeg_patch_stamp > "${FFMPEG_PATCH_STAMP}"
 fetch_dav1d
