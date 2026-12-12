@@ -1356,6 +1356,23 @@ patch_ffmpeg_eac3_dec3() {
     #    objects in the dependent frame it is 0 there, so the box lost the extension.
     #    It is now taken from every substream of the access unit and kept at its
     #    maximum, like data_rate. Proposed upstream as FFmpeg PR 24963.
+    # 3. With that, the parser's reading of the extension shows up in the box. A
+    #    one-byte addbsi (addbsil 0) with its low bit set made the parser read the
+    #    next eight bits as the index, although they belong to the following field,
+    #    so the box claimed objects that are not there. TS 103 420 needs a second
+    #    addbsi byte for the index, so the flag only counts when that byte exists.
+    #    Part of the same upstream PR. Parts 2 and 3 apply independently.
+    local P="${FFMPEG_SRC}/libavcodec/ac3_parser.c"
+    if ! grep -q "needs a second addbsi byte" "${P}"; then
+        echo "→ Patching FFmpeg: the JOC flag needs a second addbsi byte (FFmpeg PR 24963)"
+        perl -0777 -pi -e '
+s#\Q                hdr->eac3_extension_type_a = get_bits1(gbc);\E\n#                /* the complexity index needs a second addbsi byte */\n                hdr->eac3_extension_type_a = get_bits1(gbc) && addbsil >= 1;\n#;
+' "${P}"
+        if ! grep -q "get_bits1(gbc) && addbsil >= 1;" "${P}"; then
+            echo "ERROR: addbsi length guard did not apply (upstream source changed?)"
+            exit 1
+        fi
+    fi
     local F="${FFMPEG_SRC}/libavformat/movenc.c"
     if grep -q "carried by a dependent substream" "${F}"; then
         return
