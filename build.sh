@@ -721,7 +721,10 @@ COMMON_FLAGS=(
     --enable-parser=mpegvideo --enable-parser=opus --enable-parser=vorbis
     --enable-parser=vp8 --enable-parser=vp9 --enable-parser=av1
     # rmdec requests timestamp parsing for RealVideo. Without rv34, B pictures
-    # can carry the following reference picture's time plus 1-3 ms.
+    # can carry the following reference picture's time plus 1-3 ms. Matroska
+    # RV30/RV40 goes through it too (PARSE_HEADERS still takes parser->pts);
+    # the slice clock is in ms, so only the default 1 ms TimestampScale is exact,
+    # same as stock FFmpeg.
     --enable-parser=rv34
     # dca parser coalesces a DTS core frame and the following DTS-HD extension
     # substream (EXSS) into one packet. Without it, the MPEG-TS demuxer hands the
