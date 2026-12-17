@@ -761,6 +761,10 @@ COMMON_FLAGS=(
     # libavformat's hlsenc.c verbatim, byte-identical to
     # `ffmpeg -f hls -hls_segment_type fmp4`.
     --enable-muxer=mp4 --enable-muxer=mov --enable-muxer=hls
+    # spdif wraps AC-3, E-AC-3, DTS (core and DTS-HD) and TrueHD (as Dolby MAT)
+    # into IEC 61937 bursts, so AetherEngine can hand an HDMI receiver the
+    # undecoded stream disguised as two-channel PCM (bitstream passthrough).
+    --enable-muxer=spdif
     # FLAC encoder kept for stereo / lossless paths and CLI tools.
     --enable-encoder=flac
     # EAC3 encoder for the multichannel bridge. AVPlayer decodes FLAC
