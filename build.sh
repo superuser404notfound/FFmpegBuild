@@ -1603,9 +1603,10 @@ patch_ffmpeg_bwdecomb_videotoolbox() {
     # bwdecomb_videotoolbox, which are bwdif plus a per-block check that weaves a block's own two
     # fields back together where they come from one picture (30p shows and progressive series sent
     # as fields, film with offset field pairs). Every other block keeps bwdif's output. The GPU
-    # filter loads bwdif_videotoolbox's metallib, looks up its deint / deint_uv kernels by name and
-    # carries a copy of bwdif's deintParams struct. A change to either in the bwdif patches has to
-    # be made here too, and only the equality check in Tests/bwdecomb-videotoolbox/ catches it.
+    # filter includes bwdif_videotoolbox's shader for its interpolation, and with psf=0 looks up
+    # that filter's deint / deint_uv kernels by name; it also carries a copy of bwdif's deintParams
+    # struct. A change to either in the bwdif patches has to be made here too, and only the
+    # equality check in Tests/bwdecomb-videotoolbox/ catches the host-side half.
     # The kernels sum with simd_sum, so the filter runs only on Apple7 (A14+) and Mac2 GPUs.
     local P="${SCRIPT_DIR}/patches/bwdecomb-videotoolbox.patch"
     if [[ -f "${FFMPEG_SRC}/libavfilter/vf_bwdecomb_videotoolbox.m" ]]; then
