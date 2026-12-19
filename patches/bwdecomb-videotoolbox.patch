@@ -34,6 +34,12 @@ per plane writes the output in one pass, running bwdif's interpolation
 (deint_missing, split out of vf_bwdif_videotoolbox.metal and included
 here) only where it is kept. Output unchanged, 29 to 47% less GPU time
 per field on an M1 Max.
+
+FFmpegBuild review: the GPU filter counts on every first field instead
+of trusting the three buffer addresses (yadif skips filter() for frames
+it passes through, and the pool can hand the same three buffers to a
+later triple), and the frame clock ignores pts pairs whose difference
+would overflow.
 ---
 diff --git a/configure b/configure
 index 62d0cbc..f016cc2 100755
@@ -95,10 +101,10 @@ index b2c6293..833d0aa 100644
  extern const FFFilter ff_vf_bwdif_videotoolbox;
 diff --git a/libavfilter/bwdecomb_clock.h b/libavfilter/bwdecomb_clock.h
 new file mode 100644
-index 0000000..b069336
+index 0000000..8045900
 --- /dev/null
 +++ b/libavfilter/bwdecomb_clock.h
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,178 @@
 +/*
 + * bwdecomb frame clock: whether neighboring source frames are one frame apart.
 + *
@@ -174,8 +180,11 @@ index 0000000..b069336
 +    int64_t d;
 +    if (!a || !b || a->pts == AV_NOPTS_VALUE || b->pts == AV_NOPTS_VALUE)
 +        return;
++    // Garbage pts far apart would overflow the subtraction or the products below.
++    if ((a->pts < 0 && b->pts > INT64_MAX + a->pts) || (a->pts > 0 && b->pts < INT64_MIN + a->pts))
++        return;
 +    d = b->pts - a->pts;
-+    if (d <= 0)
++    if (d <= 0 || d > INT64_MAX / 16)
 +        return;
 +    for (int i = 0; i < 2; i++)
 +        if (a->pts == c->last_a[i] && b->pts == c->last_b[i])
@@ -235,10 +244,12 @@ index 0000000..b069336
 +        return 0;
 +    if (a->buf[0] && b->buf[0] && a->buf[0]->buffer == b->buf[0]->buffer)
 +        return 1;
-+    if (a->pts == AV_NOPTS_VALUE || b->pts == AV_NOPTS_VALUE || !c->step)
++    if (a->pts == AV_NOPTS_VALUE || b->pts == AV_NOPTS_VALUE || !c->step || b->pts <= a->pts)
++        return 0;
++    if (a->pts < 0 && b->pts > INT64_MAX + a->pts)
 +        return 0;
 +    d = b->pts - a->pts;
-+    return d > 0 && 4 * d < 7 * c->step;
++    return d < 2 * c->step && 4 * d < 7 * c->step;
 +}
 +
 +/* Should cur's frame count toward the frame vote's run and the field
@@ -1703,10 +1714,10 @@ index 0000000..77f655e
 +};
 diff --git a/libavfilter/vf_bwdecomb_videotoolbox.m b/libavfilter/vf_bwdecomb_videotoolbox.m
 new file mode 100644
-index 0000000..0f9ef45
+index 0000000..d0a2442
 --- /dev/null
 +++ b/libavfilter/vf_bwdecomb_videotoolbox.m
-@@ -0,0 +1,700 @@
+@@ -0,0 +1,703 @@
 +/*
 + * bwdecomb for VideoToolbox frames, with Metal
 + *
@@ -1957,9 +1968,12 @@ index 0000000..0f9ef45
 +            }
 +        }
 +        if (o->psf) {
-+            // 1. comb, once per frame triple.
++            // 1. comb, once per frame triple: the first field counts, the second
++            // reuses its counts. The buffer addresses alone are no key, since
++            // yadif skips filter() for frames it passes through and the pool
++            // can hand the same three buffers to a later triple.
 +            void *const key[3] = { src[0]->data[3], src[1]->data[3], src[2]->data[3] };
-+            if (memcmp(key, s->counted, sizeof(key))) {
++            if (parity != tff || memcmp(key, s->counted, sizeof(key))) {
 +                memcpy(s->counted, key, sizeof(key));
 +                for (int i = 0; i < 3; i++)
 +                    [enc setTexture:(s->comb_pairs ? tp[i] : t[0][i]) atIndex:i];
@@ -2034,9 +2048,9 @@ index 0000000..0f9ef45
 +    for (int i = 0; i < 4; i++)
 +        if (pairs[i])
 +            CFRelease(pairs[i]);
-+    // libavfilter ends the stream on an error (filter_frame_to_filter() and
-+    // request_frame_to_filter() set the link's status), so filter() is not
-+    // called again and the counts and vote need no repair.
++    // No latch: a caller drops the graph on an error (AetherEngine rebuilds
++    // it), and a retry is harmless, since counts are taken per triple and the
++    // vote's run is keyed on pts.
 +    if (ret < 0)
 +        return ret;
 +
