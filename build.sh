@@ -157,24 +157,23 @@ s#               ctx->presentation\.palette_id\);\n        avsubtitle_free\(sub\
     fi
 }
 
-patch_ffmpeg_visionos() {
-    # visionOS has no OpenGL and no OpenGL ES, so kCVPixelBufferOpenGLESCompatibilityKey
+patch_ffmpeg_no_gles() {
+    # visionOS and Mac Catalyst have no OpenGL ES, so kCVPixelBufferOpenGLESCompatibilityKey
     # is marked unavailable there. Upstream picks that key on TARGET_OS_IPHONE, which is 1
-    # on visionOS (TARGET_OS_IOS is the one that is 0), so the hardware-decode path fails
-    # to compile for xros with "'kCVPixelBufferOpenGLESCompatibilityKey' is unavailable".
+    # on both, so the hardware-decode path fails to compile for xros and macabi with
+    # "'kCVPixelBufferOpenGLESCompatibilityKey' is unavailable".
     # Nothing is lost by omitting it: the attribute only asks CoreVideo to make the buffer
-    # bindable as a GL texture, and on visionOS every consumer is Metal, which the
-    # IOSurface backing set just above already covers. TARGET_OS_VISION is defined as 0 on
-    # SDKs that predate it, and an undefined macro evaluates to 0 in #if, so this is safe
-    # on every other slice.
+    # bindable as a GL texture, and every consumer there is Metal, which the
+    # IOSurface backing set just above already covers. Both macros are 0 (or undefined,
+    # which #if reads as 0) on every other slice.
     local F="${FFMPEG_SRC}/libavcodec/videotoolbox.c"
     grep -q "TARGET_OS_VISION" "${F}" && return
-    echo "→ Patching FFmpeg: skip the OpenGL ES buffer attribute on visionOS"
+    echo "→ Patching FFmpeg: skip the OpenGL ES buffer attribute on visionOS and Mac Catalyst"
     perl -0777 -pi -e '
-s@\#if TARGET_OS_IPHONE\n    CFDictionarySetValue\(buffer_attributes, kCVPixelBufferOpenGLESCompatibilityKey, kCFBooleanTrue\);\n\#else@\#if TARGET_OS_VISION\n    /* visionOS has neither OpenGL ES nor OpenGL, and the key is unavailable there.\n     * Consumers are Metal, which the IOSurface properties above already cover.\n     * See FFmpegBuild build.sh patch_ffmpeg_visionos. */\n\#elif TARGET_OS_IPHONE\n    CFDictionarySetValue(buffer_attributes, kCVPixelBufferOpenGLESCompatibilityKey, kCFBooleanTrue);\n\#else@;
+s@\#if TARGET_OS_IPHONE\n    CFDictionarySetValue\(buffer_attributes, kCVPixelBufferOpenGLESCompatibilityKey, kCFBooleanTrue\);\n\#else@\#if TARGET_OS_VISION || TARGET_OS_MACCATALYST\n    /* No OpenGL ES on visionOS and Mac Catalyst, the key is unavailable there.\n     * Consumers are Metal, which the IOSurface properties above already cover.\n     * See FFmpegBuild build.sh patch_ffmpeg_no_gles. */\n\#elif TARGET_OS_IPHONE\n    CFDictionarySetValue(buffer_attributes, kCVPixelBufferOpenGLESCompatibilityKey, kCFBooleanTrue);\n\#else@;
 ' "${F}"
     if ! grep -q "TARGET_OS_VISION" "${F}"; then
-        echo "ERROR: visionOS videotoolbox patch did not apply (upstream source changed?)"
+        echo "ERROR: OpenGL ES videotoolbox patch did not apply (upstream source changed?)"
         exit 1
     fi
 }
@@ -859,6 +858,11 @@ build_one() {
     echo "✓ FFmpeg ${KEY} → ${INSTALL_DIR}"
 }
 
+# Platforms whose app bundle is a macOS bundle, so frameworks need Versions/A.
+is_deep_bundle() {
+    [[ "$1" == "macos" || "$1" == "maccatalyst" ]]
+}
+
 # The compilers record absolute build-directory install names (FFmpeg,
 # libtool) or bare @rpath dylib names (meson). Rewrite the binary's own id
 # and every reference to a sibling library to @rpath framework paths so the
@@ -867,7 +871,7 @@ fix_install_names() {
     local BIN="$1" FW="$2" PLATFORM="$3"
 
     local SUBPATH="${FW}.framework/${FW}"
-    [[ "${PLATFORM}" == "macos" ]] && SUBPATH="${FW}.framework/Versions/A/${FW}"
+    is_deep_bundle "${PLATFORM}" && SUBPATH="${FW}.framework/Versions/A/${FW}"
     install_name_tool -id "@rpath/${SUBPATH}" "${BIN}"
 
     local PAIRS=(
@@ -885,7 +889,7 @@ fix_install_names() {
             TARGET_FW="${PAIR##*:}"
             if [[ "${BASE}" == ${NAME}.dylib || "${BASE}" == ${NAME}.*.dylib ]]; then
                 NEW="${TARGET_FW}.framework/${TARGET_FW}"
-                [[ "${PLATFORM}" == "macos" ]] && NEW="${TARGET_FW}.framework/Versions/A/${TARGET_FW}"
+                is_deep_bundle "${PLATFORM}" && NEW="${TARGET_FW}.framework/Versions/A/${TARGET_FW}"
                 install_name_tool -change "${DEP}" "@rpath/${NEW}" "${BIN}"
             fi
         done
@@ -1100,6 +1104,7 @@ EOF
         xros)        MIN_OS="1.0";  SUPPORTED_PLATFORM="XROS" ;;
         xrsimulator) MIN_OS="1.0";  SUPPORTED_PLATFORM="XRSimulator" ;;
         macos)       MIN_OS="14.0"; SUPPORTED_PLATFORM="MacOSX" ;;
+        maccatalyst) MIN_OS="16.0"; SUPPORTED_PLATFORM="MacOSX" ;;
         *)           MIN_OS="26.0"; SUPPORTED_PLATFORM="iPhoneOS" ;;
     esac
 
@@ -1125,11 +1130,11 @@ EOF
     # binary/Headers/Modules under Versions/A and Info.plist in
     # Versions/A/Resources. iOS/tvOS use shallow bundles (everything at the
     # root), which is what we built above. Restructure only the macOS
-    # framework, otherwise Xcode 15+/26 rejects it during embedded-framework
+    # and Mac Catalyst frameworks, otherwise Xcode 15+/26 rejects it during embedded-framework
     # validation: "contains Info.plist, expected
     # Versions/Current/Resources/Info.plist since the platform does not use
     # shallow bundles".
-    if [[ "${PLATFORM}" == "macos" ]]; then
+    if is_deep_bundle "${PLATFORM}"; then
         local V="${FW_DIR}/Versions/A"
         mkdir -p "${V}/Resources"
         mv "${FW_DIR}/${FW}"      "${V}/${FW}"
@@ -1168,6 +1173,7 @@ make_xcframeworks() {
         make_framework "$LIB" "$FW" "xros"         xros-arm64
         make_framework "$LIB" "$FW" "xrsimulator"  xrsimulator-arm64
         make_framework "$LIB" "$FW" "macos"        macos-arm64 macos-x86_64
+        make_framework "$LIB" "$FW" "maccatalyst"  maccatalyst-arm64 maccatalyst-x86_64
 
         local XCF="${OUTPUT_DIR}/${FW}.xcframework"
         rm -rf "${XCF}"
@@ -1181,7 +1187,7 @@ make_xcframeworks() {
         echo "  → ${FW}.xcframework"
         local ARGS=()
         local P=""
-        for P in ios isimulator tvos tvsimulator xros xrsimulator macos; do
+        for P in ios isimulator tvos tvsimulator xros xrsimulator macos maccatalyst; do
             ARGS+=(-framework "${BUILD_DIR}/frameworks/${P}/${FW}.framework")
             if [[ "${LINKAGE}" == "dynamic" && "${P}" != *simulator ]]; then
                 ARGS+=(-debug-symbols "${BUILD_DIR}/dsyms/${P}/${FW}.framework.dSYM")
@@ -1739,7 +1745,7 @@ echo "╚═══════════════════════�
 fetch_ffmpeg
 patch_ffmpeg_yadif_videotoolbox
 patch_ffmpeg_pgssub
-patch_ffmpeg_visionos
+patch_ffmpeg_no_gles
 patch_ffmpeg_matroska_tts
 patch_ffmpeg_mpegts_mpeg1_probe
 patch_ffmpeg_eac3_dec3
@@ -1777,6 +1783,8 @@ build_dav1d_one xros-arm64         xros             arm64  arm64-apple-xros1.0  
 build_dav1d_one xrsimulator-arm64  xrsimulator      arm64  arm64-apple-xros1.0-simulator          1.0
 build_dav1d_one macos-arm64        macosx           arm64  arm64-apple-macos14.0                  14.0
 build_dav1d_one macos-x86_64       macosx           x86_64 x86_64-apple-macos14.0                 14.0
+build_dav1d_one maccatalyst-arm64  macosx           arm64  arm64-apple-ios16.0-macabi             16.0
+build_dav1d_one maccatalyst-x86_64 macosx           x86_64 x86_64-apple-ios16.0-macabi            16.0
 
 # Build zimg for all platforms (FFmpeg's configure must find it)
 build_zimg_one ios-arm64          iphoneos         arm64  arm64-apple-ios16.0                    16.0
@@ -1789,6 +1797,8 @@ build_zimg_one xros-arm64         xros             arm64  arm64-apple-xros1.0   
 build_zimg_one xrsimulator-arm64  xrsimulator      arm64  arm64-apple-xros1.0-simulator          1.0
 build_zimg_one macos-arm64        macosx           arm64  arm64-apple-macos14.0                  14.0
 build_zimg_one macos-x86_64       macosx           x86_64 x86_64-apple-macos14.0                 14.0
+build_zimg_one maccatalyst-arm64  macosx           arm64  arm64-apple-ios16.0-macabi             16.0
+build_zimg_one maccatalyst-x86_64 macosx           x86_64 x86_64-apple-ios16.0-macabi            16.0
 
 # Build libzvbi for all platforms (FFmpeg's configure must find it for the teletext decoder)
 build_zvbi_one ios-arm64          iphoneos         arm64  arm64-apple-ios16.0                    16.0
@@ -1801,6 +1811,8 @@ build_zvbi_one xros-arm64         xros             arm64  arm64-apple-xros1.0   
 build_zvbi_one xrsimulator-arm64  xrsimulator      arm64  arm64-apple-xros1.0-simulator          1.0
 build_zvbi_one macos-arm64        macosx           arm64  arm64-apple-macos14.0                  14.0
 build_zvbi_one macos-x86_64       macosx           x86_64 x86_64-apple-macos14.0                 14.0
+build_zvbi_one maccatalyst-arm64  macosx           arm64  arm64-apple-ios16.0-macabi             16.0
+build_zvbi_one maccatalyst-x86_64 macosx           x86_64 x86_64-apple-ios16.0-macabi            16.0
 
 # Build FFmpeg (links against dav1d)
 build_one ios-arm64          iphoneos         arm64  arm64-apple-ios16.0                    16.0
@@ -1813,6 +1825,8 @@ build_one xros-arm64         xros             arm64  arm64-apple-xros1.0        
 build_one xrsimulator-arm64  xrsimulator      arm64  arm64-apple-xros1.0-simulator          1.0
 build_one macos-arm64        macosx           arm64  arm64-apple-macos14.0                  14.0
 build_one macos-x86_64       macosx           x86_64 x86_64-apple-macos14.0                 14.0
+build_one maccatalyst-arm64  macosx           arm64  arm64-apple-ios16.0-macabi             16.0
+build_one maccatalyst-x86_64 macosx           x86_64 x86_64-apple-ios16.0-macabi            16.0
 
 make_xcframeworks
 write_build_info

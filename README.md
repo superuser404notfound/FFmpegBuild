@@ -66,6 +66,8 @@ Needs Xcode 16+ and roughly 10-30 minutes depending on your machine. All sources
 
 Later runs reuse the FFmpeg source only if it was patched by exactly the current `build.sh` and `patches/` with the same DTS:X switch. `build/ffmpeg-src.patched` holds a hash of those inputs, and any difference re-clones the source. Before 3.19.2 a tree patched by an older revision of a patch was kept and built silently, because each patch function skips a patch it finds already applied.
 
+The platforms are iOS, tvOS, visionOS (device and simulator each), macOS and Mac Catalyst. The Catalyst slice is universal and follows the iOS floor, and iOS 16 there means macOS 13.
+
 Output lands in `Sources/` as xcframeworks, ready to consume via Swift Package Manager. The shipped xcframeworks contain **dynamic frameworks** (dylib-in-framework, `@rpath` install names); Xcode embeds and signs them in the app bundle automatically when you link the package. That is what keeps the LGPL relink requirement satisfiable for closed-source apps, see License below.
 
 ## Use
@@ -73,7 +75,7 @@ Output lands in `Sources/` as xcframeworks, ready to consume via Swift Package M
 ```swift
 // Package.swift
 dependencies: [
-    .package(url: "https://github.com/superuser404notfound/FFmpegBuild", from: "4.2.2")
+    .package(url: "https://github.com/superuser404notfound/FFmpegBuild", from: "4.3.0")
 ]
 
 // Target:
@@ -118,15 +120,15 @@ Release configuration, dynamic framework binaries as embedded in the app (all si
 | Target                            | FFmpeg    | dav1d    | zimg     | zvbi     | Total     |
 | --------------------------------- | --------- | -------- | -------- | -------- | --------- |
 | iOS / tvOS / visionOS arm64       | ~8.7 MB   | ~0.8 MB  | ~0.3 MB  | ~0.5 MB  | ~10.5 MB  |
-| macOS universal (arm64 + x86_64)  | ~18.3 MB  | ~2.5 MB  | ~0.9 MB  | ~1.0 MB  | ~22.7 MB  |
+| macOS / Mac Catalyst universal    | ~18.3 MB  | ~2.5 MB  | ~0.9 MB  | ~1.0 MB  | ~22.7 MB  |
 
 Assembly-optimized paths are enabled where the Apple toolchain permits.
 
-The dSYMs below add roughly 45 MB to a checkout of this package and nothing at all to your app: they are not embedded, Xcode moves them into the archive.
+The dSYMs below add roughly 69 MB to a checkout of this package and nothing at all to your app: they are not embedded, Xcode moves them into the archive.
 
 ## Crash symbolication
 
-Every slice a shipped app can embed (iOS, tvOS and visionOS device, macOS) carries its dSYM inside the xcframework. Xcode copies it into `.xcarchive/dSYMs` when it embeds the framework, so a crash inside FFmpeg symbolicates in the Organizer, and App Store Connect stops answering an upload with "The archive did not include a dSYM for Libavcodec.framework with the UUIDs [...]". Nothing to do on your side.
+Every slice a shipped app can embed (iOS, tvOS and visionOS device, macOS, Mac Catalyst) carries its dSYM inside the xcframework. Xcode copies it into `.xcarchive/dSYMs` when it embeds the framework, so a crash inside FFmpeg symbolicates in the Organizer, and App Store Connect stops answering an upload with "The archive did not include a dSYM for Libavcodec.framework with the UUIDs [...]". Nothing to do on your side.
 
 The libraries compile with `-gline-tables-only`: function names, file and line, and inlined frames, which is what a crash report resolves against, without the type information that makes up the bulk of full `-g` DWARF. Generated code is unchanged and the shipped binaries are still stripped; the debug information lives in the dSYM only.
 
@@ -152,7 +154,7 @@ The frameworks that call one of Apple's required-reason APIs carry their own `Pr
 
   One fix is ahead of upstream, where it comes with the planned factoring of both VideoToolbox deinterlacers: the output pool falls back to the link's negotiated range when the input frames context leaves it unspecified, as `bwdif_videotoolbox` does. That is the case behind `hwupload`, so full-range NV12 used to come out in a video-range (`420v`) buffer. The patch goes once the PR lands in the pinned tag.
 - **`patch_ffmpeg_pgssub`**: `pgssubdec.c` emits an empty (clearing) subtitle instead of dropping a display set whose palette is missing, outside `AV_EF_EXPLODE`. PGS carries no end time, a cue is closed by the start of its successor, so dropping a damaged set also dropped the successor that closes the previous cue, and the predecessor overstayed its authored end until the next intact set arrived (AetherEngine issue 142). The pts is already set and no rect is allocated at that point, so this is the same clearing form the `object_count == 0` path returns. The first version of this patch instead kept the palette/object cache across an Epoch-Continue PCS; that was withdrawn because retained objects occupy the fixed `MAX_EPOCH_OBJECTS` slots and made a conformant connection set fail with "Too many objects in epoch". Proposed upstream as FFmpeg PR 23851.
-- **`patch_ffmpeg_visionos`**: `videotoolbox.c` skips `kCVPixelBufferOpenGLESCompatibilityKey` on visionOS, where the key is unavailable because the platform has neither OpenGL ES nor OpenGL. Upstream selects it on `TARGET_OS_IPHONE`, which is 1 on visionOS (`TARGET_OS_IOS` is the one that is 0), so the hardware-decode path does not compile for `xros` without this. Nothing is lost: the attribute only asks CoreVideo to make the buffer bindable as a GL texture, and on visionOS every consumer is Metal, which the IOSurface properties set alongside it already cover.
+- **`patch_ffmpeg_no_gles`** (`patch_ffmpeg_visionos` before Mac Catalyst joined): `videotoolbox.c` skips `kCVPixelBufferOpenGLESCompatibilityKey` on visionOS and Mac Catalyst, where the key is unavailable because neither has OpenGL ES. Upstream selects it on `TARGET_OS_IPHONE`, which is 1 on both, so the hardware-decode path does not compile there without this. Nothing is lost: the attribute only asks CoreVideo to make the buffer bindable as a GL texture, and every consumer there is Metal, which the IOSurface properties set alongside it already cover.
 - **`patch_ffmpeg_mpegts_mpeg1_probe`**: `mpegts.c` probes the payload of a PID labelled 0x03 (MPEG-1 audio), as it already does for 0x04 (MPEG-2 audio) and 0x0f (AAC). Upstream takes 0x03 at its word, so a restreamer that labels a DTS PID that way opens it as mp3, every packet fails with "Header missing", and the track never produces a frame (AetherEngine issue 641). A genuine MP2 or MP3 PID settles on its first PES packet, and a probe that finds nothing better keeps the PMT's codec. Proposed upstream as FFmpeg PR 24697. The same issue is why the raw `dts`, `truehd` and `loas` demuxers are enabled: the MPEG-TS content probe confirms a codec by running the raw demuxers' probes over the payload, so a codec without its raw demuxer in the build could never be confirmed, and the lenient mp3 probe named the track instead, whatever the label.
 - **`patch_ffmpeg_eac3_dec3`**: `movenc.c` describes a Dolby Digital Plus track whose height channels and Atmos objects live in a dependent substream, the Blu-ray layout of an AC-3 core followed by an E-AC-3 dependent frame. Upstream builds the `dec3` box from the first access unit and gets two of its fields wrong there: `chan_loc` was taken from `chanmap` with a plain shift and a five-bit mask, although `chanmap` is read MSB-first and `chan_loc` spans nine bits, so 5.1.2 came out as no extra channels at all; and `complexity_index_type_a`, the ETSI TS 103 420 JOC extension, was read from the independent substream only, so the box lost it. tvOS then decodes the 5.1 bed and an Atmos receiver reports multichannel PCM (AetherEngine issue 728). The first half is upstream since FFmpeg 9.1 (`f10fdd6310`), so the patch now carries only the second, proposed upstream as FFmpeg PR 24963.
 
@@ -192,6 +194,8 @@ The frameworks that call one of Apple's required-reason APIs carry their own `Pr
 - **`patch_ffmpeg_bwdecomb_videotoolbox`** (`patches/bwdecomb-videotoolbox.patch`): adds `bwdecomb` (CPU) and `bwdecomb_videotoolbox` (Metal), bwdif plus a check that puts pictures sent as fields back together (AetherEngine issue 1230, by classicjazz). Much 1080i and 480i broadcast was shot as whole pictures (30p news and studio shows, progressive SD series, film with offset field pairs) and is only sent as fields. bwdif treats it as true interlace and halves the vertical detail wherever something moves.
 
   The filter decides per 16x16 block. A block whose own two fields fit together, but not with the neighboring frame's field, gets its source lines woven back. A whole-frame vote covers the still areas of such frames, and a field match covers film whose field pairs are offset. Every other block keeps bwdif's output, and after the weave a sample that would comb falls back to bwdif's. On true interlace the output is bwdif's or within 0.001 dB of it; on the reporter's nine broadcast windows of the other kind it gains 5.0 dB on average (PSNR against the progressive original). The output rate is bwdif's.
+
+  It needs an Apple7 GPU (A14, M1) or newer, or on macOS and Mac Catalyst a Mac2 GPU, which covers Intel Macs.
 
   The GPU filter includes `bwdif_videotoolbox`'s shader and runs its interpolation (`deint_missing`) inside its own weave kernel, so a renamed function or changed struct on the Metal side is a compile error. Two couplings stay unchecked by the compiler: the host-side copy of bwdif's parameter struct, and with `psf=0` the lookup of bwdif's `deint` and `deint_uv` kernels (`deint_uv_8` and `deint_uv_10` when present) by name from that filter's metallib. So any change to the two bwdif patches needs `Tests/bwdecomb-videotoolbox/` run again (macOS only, it needs the GPU). Its output equals CPU `bwdecomb` frame for frame (framemd5, testsrc2 at five sizes and FFmpeg's MPEG-2 field-picture sample, NV12 and P010, both modes, both parities), and `psf=0` equals CPU `bwdif`. Only the GPU filter is enabled in the build; the engine's CPU fallback stays `bwdif`.
 
