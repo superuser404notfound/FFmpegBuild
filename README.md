@@ -120,11 +120,11 @@ Release configuration, dynamic framework binaries as embedded in the app (all si
 | Target                            | FFmpeg    | dav1d    | zimg     | zvbi     | Total     |
 | --------------------------------- | --------- | -------- | -------- | -------- | --------- |
 | iOS / tvOS / visionOS arm64       | ~8.7 MB   | ~0.8 MB  | ~0.3 MB  | ~0.5 MB  | ~10.5 MB  |
-| macOS universal (arm64 + x86_64)  | ~18.3 MB  | ~2.5 MB  | ~0.9 MB  | ~1.0 MB  | ~22.7 MB  |
+| macOS / Mac Catalyst universal    | ~18.3 MB  | ~2.5 MB  | ~0.9 MB  | ~1.0 MB  | ~22.7 MB  |
 
 Assembly-optimized paths are enabled where the Apple toolchain permits.
 
-The dSYMs below add roughly 45 MB to a checkout of this package and nothing at all to your app: they are not embedded, Xcode moves them into the archive.
+The dSYMs below add roughly 69 MB to a checkout of this package and nothing at all to your app: they are not embedded, Xcode moves them into the archive.
 
 ## Crash symbolication
 
