@@ -1704,6 +1704,97 @@ patch_ffmpeg_ivtc_videotoolbox_speed() {
     }
 }
 
+patch_ffmpeg_ivtc_videotoolbox_speed2() {
+    # AetherEngine #1243 round two, on top of patch_ffmpeg_ivtc_videotoolbox_speed. decimate's
+    # block_diff steps a patch of 32 threads over the half-block instead of dividing per texel.
+    # Same output.
+    local P="${SCRIPT_DIR}/patches/ivtc-videotoolbox-speed2.patch"
+    if grep -q "lane >> ctz(lx)" "${FFMPEG_SRC}/libavfilter/metal/vf_decimate_videotoolbox.metal"; then
+        return
+    fi
+    echo "→ Patching FFmpeg: decimate_videotoolbox without a divide per texel (AetherEngine #1243)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: ivtc-videotoolbox-speed2 patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
+patch_ffmpeg_mlp_parser_resync() {
+    # AetherEngine #1406. After a seek the TrueHD parser drops access units until the next major
+    # sync, but the sync unit kept the timestamp fetched for the first dropped unit. Sound then
+    # played up to 0.1 s early until the next seek. The patch counts the dropped units and moves
+    # the timestamp by them.
+    local P="${SCRIPT_DIR}/patches/mlp-parser-resync-timestamps.patch"
+    if grep -q "skipped_units" "${FFMPEG_SRC}/libavcodec/mlp_parser.c"; then
+        return
+    fi
+    echo "→ Patching FFmpeg: TrueHD parser timestamps after a seek (AetherEngine #1406)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: mlp-parser-resync-timestamps patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
+patch_ffmpeg_mpegts_section_streams() {
+    # AetherEngine #1432. A live channel with interactive TV lists DSM-CC and AIT streams in its PMT.
+    # They carry sections, never packets, and avformat_find_stream_info() waited for them until its
+    # time limit. The patch knows the DSM-CC types and tells the probe about section streams.
+    local P="${SCRIPT_DIR}/patches/mpegts-section-streams.patch"
+    if grep -q "STREAM_TYPE_DSMCC_B" "${FFMPEG_SRC}/libavformat/mpegts.h"; then
+        return
+    fi
+    echo "→ Patching FFmpeg: mpegts probing ignores section streams (AetherEngine #1432)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: mpegts-section-streams patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
+patch_ffmpeg_bwdif_videotoolbox_strict_still() {
+    # AetherEngine #1413, on top of patch_ffmpeg_bwdecomb_videotoolbox. Adds the strict_still option
+    # to both filters: a sample counts as still only if its neighbours in the row are still too.
+    # bwdif's own test calls the inside of a letter stem still when a ticker moves by one stem per
+    # field, and tears it. Off by default, where the output stays equal to CPU bwdif.
+    local P="${SCRIPT_DIR}/patches/bwdif-videotoolbox-strict-still.patch"
+    if grep -q "still_step" "${FFMPEG_SRC}/libavfilter/metal/vf_bwdif_videotoolbox.metal"; then
+        return
+    fi
+    echo "→ Patching FFmpeg: strict_still for the Metal deinterlacers (AetherEngine #1413)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: bwdif-videotoolbox-strict-still patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
+patch_ffmpeg_vc1_aarch64_overflow() {
+    # AetherEngine #1407. The aarch64 part of FFmpeg PR 25869 (c81e35cf2b, merged 2026-11-25), not in
+    # n9.1: the 8x4 and 4x4 inverse transforms overflowed 16 bits and bright pixels came out black.
+    # Drop it once the pinned tag has the commit.
+    local P="${SCRIPT_DIR}/patches/vc1-aarch64-inverse-transform-overflow.patch"
+    if grep -q "add             v6.8h, v7.8h, v1.8h     //" "${FFMPEG_SRC}/libavcodec/aarch64/vc1dsp_neon.S"; then
+        return
+    fi
+    echo "→ Patching FFmpeg: VC-1 aarch64 inverse transform overflow (FFmpeg PR 25869)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: vc1-aarch64-inverse-transform-overflow patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
+patch_ffmpeg_vc1_loop_filter() {
+    # AetherEngine #1407, on top of patch_ffmpeg_vc1_aarch64_overflow. The aarch64 VC-1 loop filter
+    # without its branches, same output in fewer cycles.
+    local P="${SCRIPT_DIR}/patches/vc1-loop-filter-no-branches.patch"
+    if grep -q "decides for all 4" "${FFMPEG_SRC}/libavcodec/aarch64/vc1dsp_neon.S"; then
+        return
+    fi
+    echo "→ Patching FFmpeg: VC-1 aarch64 loop filter without branches (AetherEngine #1407)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: vc1-loop-filter-no-branches patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
 patch_ffmpeg_ac3dsp_aarch64_lgpl() {
     # FFmpegBuild #16. libavcodec/aarch64/ac3dsp_init_aarch64.c and ac3dsp_neon.S came with a
     # GPL header by mistake, and upstream builds them into every aarch64 libavcodec with AC-3 in
@@ -1763,6 +1854,12 @@ patch_ffmpeg_bwdecomb_videotoolbox
 patch_ffmpeg_vc1_frame_threads
 patch_ffmpeg_ivtc_videotoolbox
 patch_ffmpeg_ivtc_videotoolbox_speed
+patch_ffmpeg_ivtc_videotoolbox_speed2
+patch_ffmpeg_mlp_parser_resync
+patch_ffmpeg_mpegts_section_streams
+patch_ffmpeg_bwdif_videotoolbox_strict_still
+patch_ffmpeg_vc1_aarch64_overflow
+patch_ffmpeg_vc1_loop_filter
 patch_ffmpeg_ac3dsp_aarch64_lgpl
 patch_ffmpeg_crc_aarch64_lgpl
 ffmpeg_patch_stamp > "${FFMPEG_PATCH_STAMP}"
