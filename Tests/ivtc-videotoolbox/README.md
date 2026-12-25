@@ -23,6 +23,8 @@ The scripts expect this next to each other:
 
 `timing-engine.sh` compares AetherEngine's GPU-engine chain with CPU and GPU cadence filters. `platform-compile.sh` compiles the kernels and wrappers for every Apple platform.
 
+Last run with `ivtc-videotoolbox-speed2.patch`: 2026-12-26 on an M1 against n9.1 with every FFmpegBuild 4.4.0 patch. Harness 0 differences (fieldmatch 38400 cases, decimate 480). Matrix with the default three `HD_SETS`, 122 of 123 identical; the 123rd is `tc40x20-K`, which the CPU filter refuses too.
+
 Last run with `ivtc-videotoolbox-speed.patch`: 2026-12-11 on an M1 against n9.1 with every FFmpegBuild 4.1.0 patch, matrix with `HD_SETS` set to all ten, 129 of 130 identical; the 130th is `tc40x20-K`, which the CPU filter refuses too.
 
 Harness, last run: 2026-12-23 on an M1 Max against n9.1 with every FFmpegBuild 4.2.2 patch file, 0 differences (fieldmatch 38400 cases, 9600 skipped; decimate 480). Five kernel copies broken on purpose (the `comb_count` halo row, the picture's last column in `block_diff`, lane 255 of the `match_sums` reduction, `TGY` 4, `BDN` 64) were each caught.

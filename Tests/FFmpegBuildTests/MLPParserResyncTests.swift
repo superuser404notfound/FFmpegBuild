@@ -24,7 +24,7 @@ struct MLPParserResyncTests {
 
     /// The timestamps of the units the parser returns for one block at `pts`.
     private static func parse(_ block: [UInt8], pts: Int64) throws -> [Int64] {
-        let parser = try #require(av_parser_init(Int32(bitPattern: AV_CODEC_ID_TRUEHD.rawValue)))
+        let parser = try #require(av_parser_init(AV_CODEC_ID_TRUEHD))
         defer { av_parser_close(parser) }
         var context = avcodec_alloc_context3(avcodec_find_decoder(AV_CODEC_ID_TRUEHD))
         defer { avcodec_free_context(&context) }
