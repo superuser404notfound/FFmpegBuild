@@ -88,6 +88,32 @@ Then import the modules you need: `AetherLibavformat`, `AetherLibavcodec`, `Aeth
 
 The FFmpeg API itself is unchanged: `avformat_open_input`, `avcodec_send_packet` and the rest keep their names. Only the module and framework names carry the prefix.
 
+## Staging a lightweight SwiftPM package
+
+Maintainers can distribute a release through a separate package repository
+to keep past binary revisions out of a fresh SwiftPM clone. Start that
+repository with an empty history. The build, tests and existing tags stay here.
+
+From a checkout with the release tag, choose a new output directory:
+
+```sh
+version=4.4.0
+swift Scripts/package-release.swift "$version" "../dist-$version"
+```
+
+Review `package/` and `assets/` in the output. Each checksum in the generated
+manifest covers one ZIP. Upload those exact files to the matching GitHub
+release before tagging the package:
+
+```sh
+gh release upload "$version" "../dist-$version"/assets/*.zip --repo superuser404notfound/FFmpegBuild
+```
+
+Resolve `package/` with SwiftPM against the uploaded assets. Commit only
+the contents of `package/` to the distribution repository and tag it with
+the same version. Consumers must change the dependency URL and update any
+explicit package identity. Existing dependencies continue to use this repo.
+
 ## Sitting next to another FFmpeg
 
 Every FFmpeg packaged for Apple platforms declares the same target names, so before 3.0.0 this package could not resolve in an app that also had one. A fallback ladder with KSPlayer, mpv or MobileVLCKit in it is exactly such an app:
