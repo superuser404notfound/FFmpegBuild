@@ -70,19 +70,41 @@ The platforms are iOS, tvOS, visionOS (device and simulator each), macOS and Mac
 
 Output lands in `Sources/` as xcframeworks, ready to consume via Swift Package Manager. The shipped xcframeworks contain **dynamic frameworks** (dylib-in-framework, `@rpath` install names); Xcode embeds and signs them in the app bundle automatically when you link the package. That is what keeps the LGPL relink requirement satisfiable for closed-source apps, see License below.
 
+### Publishing to FFmpegBuild-SPM
+
+After `gh release create`, one script puts the release into the small package:
+
+```sh
+Scripts/publish-spm.sh 4.4.0 --dry-run   # build the ZIPs and compare them with the tag
+Scripts/publish-spm.sh 4.4.0             # the same, then upload, check and tag
+```
+
+It uploads the ZIPs to the release here, downloads them again, and tags FFmpegBuild-SPM only when SwiftPM has resolved the package. The manifest there holds a checksum per ZIP, so never replace a ZIP after that. A mistake needs a new version.
+
 ## Use
+
+Two packages carry the same frameworks under the same version numbers. For an app, take the small one:
 
 ```swift
 // Package.swift
 dependencies: [
-    .package(url: "https://github.com/superuser404notfound/FFmpegBuild", from: "4.4.0")
+    .package(url: "https://github.com/superuser404notfound/FFmpegBuild-SPM", from: "4.4.0")
 ]
 
 // Target:
-.product(name: "AetherFFmpegBuild", package: "FFmpegBuild")
+.product(name: "AetherFFmpegBuild", package: "FFmpegBuild-SPM")
 ```
 
-Pin `branch: "main"` instead of a version if you want to track the latest rebuilds. [AetherEngine](https://github.com/superuser404notfound/AetherEngine) pins a release with `.upToNextMinor(from:)`.
+| Package | First download | Has |
+| --- | --- | --- |
+| [FFmpegBuild-SPM](https://github.com/superuser404notfound/FFmpegBuild-SPM) | about 90 MB, the ZIPs of one release | releases from 4.4.0 on |
+| FFmpegBuild (this repository) | about 890 MB, every binary ever released | every release and `main` |
+
+SwiftPM clones a package with its whole history, and the frameworks are committed here. On a CI server without a cache that clone can time out ([#20](https://github.com/superuser404notfound/FFmpegBuild/issues/20)).
+
+**Use one of them, never both.** They declare the same targets, so SwiftPM refuses to resolve an app that has both. Next to AetherEngine, your own line has to name the package your engine version uses. Up to 7.87.0 that is FFmpegBuild, every later release uses FFmpegBuild-SPM.
+
+If you want the latest rebuilds, pin this repository with `branch: "main"`. [AetherEngine](https://github.com/superuser404notfound/AetherEngine) pins a release with `.upToNextMinor(from:)`.
 
 Then import the modules you need: `AetherLibavformat`, `AetherLibavcodec`, `AetherLibavutil`, `AetherLibswresample`, `AetherLibswscale`, `AetherLibavfilter`, `AetherLibdav1d`. (`AetherLibzimg` is a link-only backend for `zscale`, and `AetherLibzvbi` a link-only backend for the teletext decoder; you don't import either directly.) The umbrella `AetherFFmpegBuild` product links all of them plus the system frameworks (AudioToolbox, CoreMedia, CoreVideo, VideoToolbox) in one shot.
 
@@ -301,15 +323,15 @@ This is for apps that build AetherEngine without its `DTSXObjectAudio` trait (of
 To ship it, the app has to resolve your build instead of this repo, for AetherEngine too:
 
 1. Fork this repo, run `./build.sh --without-dtsx-heights` and commit `Sources/` and `BUILD-INFO.txt`.
-2. Tag that commit with the version you built from. AetherEngine requires FFmpegBuild within a version range, so the tag has to fall inside it. Your fork already carries that tag pointing at the patched binaries; delete it there first.
-3. Point SwiftPM at the fork with a mirror. For a package, run `swift package config set-mirror --original https://github.com/superuser404notfound/FFmpegBuild --mirror https://github.com/<you>/FFmpegBuild`. For an Xcode project, put the same mirror into `YourApp.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/configuration/mirrors.json` (and into the `.xcworkspace` if you open one), then run File > Packages > Resolve Package Versions:
+2. Tag that commit with the version you built from. AetherEngine pins its FFmpeg package to a version range, so the tag has to fall inside it. Your fork already carries that tag pointing at the patched binaries; delete it there first.
+3. Point SwiftPM at the fork with a mirror. The original is the package your graph uses today: FFmpegBuild-SPM for AetherEngine after 7.87.0 (the example below), FFmpegBuild for 7.87.0 and older. A mirror for the other URL does nothing and gives no error, so check afterwards that your fork is what got resolved. For a package, run `swift package config set-mirror --original https://github.com/superuser404notfound/FFmpegBuild-SPM --mirror https://github.com/<you>/FFmpegBuild`. For an Xcode project, put the same mirror into `YourApp.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/configuration/mirrors.json` (and into the `.xcworkspace` if you open one), then run File > Packages > Resolve Package Versions:
 
 ```json
 {
   "object" : [
     {
       "mirror" : "https://github.com/<you>/FFmpegBuild",
-      "original" : "https://github.com/superuser404notfound/FFmpegBuild"
+      "original" : "https://github.com/superuser404notfound/FFmpegBuild-SPM"
     }
   ],
   "version" : 1
