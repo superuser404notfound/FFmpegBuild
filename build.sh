@@ -1623,6 +1623,22 @@ patch_ffmpeg_bwdif_videotoolbox_luma_pairs() {
     }
 }
 
+patch_ffmpeg_bwdif_videotoolbox_both_fields() {
+    # AetherEngine #1193, on top of patch_ffmpeg_bwdif_videotoolbox_luma_pairs. With send_field both
+    # output fields of an input frame go into one command buffer, so the filter waits for the GPU once
+    # per frame instead of twice, and the planes and fields run side by side. The kernels and the
+    # output do not change. It comes before strict_still and does not need it.
+    local P="${SCRIPT_DIR}/patches/bwdif-videotoolbox-both-fields.patch"
+    if grep -q "render_fields" "${FFMPEG_SRC}/libavfilter/vf_bwdif_videotoolbox.m"; then
+        return
+    fi
+    echo "→ Patching FFmpeg: bwdif_videotoolbox renders both fields at once (AetherEngine #1193)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: bwdif-videotoolbox-both-fields patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
 patch_ffmpeg_bwdecomb_videotoolbox() {
     # AetherEngine #1230, on top of patch_ffmpeg_bwdif_videotoolbox_luma_pairs. Adds bwdecomb and
     # bwdecomb_videotoolbox, which are bwdif plus a per-block check that weaves a block's own two
@@ -1767,6 +1783,21 @@ patch_ffmpeg_bwdif_videotoolbox_strict_still() {
     }
 }
 
+patch_ffmpeg_bwdif_videotoolbox_strict_still_two_pass() {
+    # AetherEngine #1413, on top of the both_fields and strict_still steps. strict_still read
+    # eight samples for each of six neighbours of a still sample. A first pass now writes every
+    # sample's difference once and the second pass looks it up. The output does not change.
+    local P="${SCRIPT_DIR}/patches/bwdif-videotoolbox-strict-still-two-pass.patch"
+    if grep -q "still_diff" "${FFMPEG_SRC}/libavfilter/metal/vf_bwdif_videotoolbox.metal"; then
+        return
+    fi
+    echo "→ Patching FFmpeg: bwdif_videotoolbox runs strict_still in two passes (AetherEngine #1413)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: bwdif-videotoolbox-strict-still-two-pass patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
 patch_ffmpeg_vc1_aarch64_overflow() {
     # AetherEngine #1407. The aarch64 part of FFmpeg PR 25869 (c81e35cf2b, merged 2026-11-25), not in
     # n9.1: the 8x4 and 4x4 inverse transforms overflowed 16 bits and bright pixels came out black.
@@ -1851,6 +1882,7 @@ patch_ffmpeg_mov_lazy_frag_index
 patch_ffmpeg_bwdif_videotoolbox
 patch_ffmpeg_bwdif_videotoolbox_speed
 patch_ffmpeg_bwdif_videotoolbox_luma_pairs
+patch_ffmpeg_bwdif_videotoolbox_both_fields
 patch_ffmpeg_bwdecomb_videotoolbox
 patch_ffmpeg_vc1_frame_threads
 patch_ffmpeg_ivtc_videotoolbox
@@ -1859,6 +1891,7 @@ patch_ffmpeg_ivtc_videotoolbox_speed2
 patch_ffmpeg_mlp_parser_resync
 patch_ffmpeg_mpegts_section_streams
 patch_ffmpeg_bwdif_videotoolbox_strict_still
+patch_ffmpeg_bwdif_videotoolbox_strict_still_two_pass
 patch_ffmpeg_vc1_aarch64_overflow
 patch_ffmpeg_vc1_loop_filter
 patch_ffmpeg_ac3dsp_aarch64_lgpl

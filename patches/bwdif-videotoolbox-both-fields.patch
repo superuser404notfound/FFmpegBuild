@@ -1,0 +1,215 @@
+avfilter/bwdif_videotoolbox: render both fields at once
+
+With mode=send_field, yadif_common.c calls filter() twice per input frame
+with the same prev, cur and next, and each call committed a command buffer
+and waited for the GPU. The first call now renders both fields into one
+command buffer and waits once. The second field's frame is held in the
+context and handed over on the second call.
+
+The second field is interpolated spatially only at the end of the stream.
+yadif_common.c turns YADIF_FIELD_BACK_END into YADIF_FIELD_END just before
+the second call, so the first call reads BACK_END for it.
+
+The planes and fields do not depend on each other, so they are dispatched in
+a concurrent encoder.
+
+The kernels, their parameters and the output do not change. One more
+output frame is in use between the two calls. send_frame still renders one
+field per frame.
+
+diff --git a/libavfilter/vf_bwdif_videotoolbox.m b/libavfilter/vf_bwdif_videotoolbox.m
+index e1bd1c4..ea7d533 100644
+--- a/libavfilter/vf_bwdif_videotoolbox.m
++++ b/libavfilter/vf_bwdif_videotoolbox.m
+@@ -27,6 +27,7 @@
+ 
+ #include "filters.h"
+ #include "metal/utils.h"
++#include "video.h"
+ #include "yadif.h"
+ #include "libavutil/avassert.h"
+ #include "libavutil/hwcontext.h"
+@@ -61,12 +62,16 @@ typedef struct API_AVAILABLE(macos(10.11), ios(8.3)) BWDIFVTContext {
+     MTLPixelFormat dst_format[4];
+     int kernel[4];
+     int half_width[4];
++
++    // With send_field, the frame's second field: rendered in the first field's
++    // command buffer and held here until yadif_common.c asks for it.
++    AVFrame *second;
+ } BWDIFVTContext API_AVAILABLE(macos(10.11), ios(8.3));
+ 
+ // Using sizeof(BWDIFVTContext) outside of an availability check will error
+ // if we're targeting an older OS version, so we need to calculate the size ourselves
+ // (we'll statically verify it's correct in bwdif_videotoolbox_init behind a check)
+-#define BWDIF_VT_CTX_SIZE (sizeof(YADIFContext) + sizeof(void*) * 11 + sizeof(NSUInteger) * 8 + sizeof(int) * 8)
++#define BWDIF_VT_CTX_SIZE (sizeof(YADIFContext) + sizeof(void*) * 12 + sizeof(NSUInteger) * 8 + sizeof(int) * 8)
+ 
+ enum { KERNEL_DEINT, KERNEL_DEINT_UV, KERNEL_DEINT_UV_8, KERNEL_DEINT_UV_10, NB_KERNELS };
+ 
+@@ -103,8 +108,8 @@ static CVMetalTextureRef plane_texture(void *ctx, CVMetalTextureCacheRef cache,
+     return tex;
+ }
+ 
+-// All planes of a frame are encoded into one command buffer, so the frame
+-// goes to the GPU once and waits once.
++// All planes, and with send_field both fields, are encoded into one command
++// buffer, so an input frame goes to the GPU once and waits once.
+ static void encode_plane(AVFilterContext *ctx,
+                          id<MTLComputeCommandEncoder> encoder,
+                          id<MTLTexture> dst,
+@@ -114,13 +119,14 @@ static void encode_plane(AVFilterContext *ctx,
+                          const AVComponentDescriptor *comp,
+                          id<MTLComputePipelineState> pipeline,
+                          int parity,
+-                         int tff) API_AVAILABLE(macos(10.11), ios(8.3))
++                         int tff,
++                         int field_end) API_AVAILABLE(macos(10.11), ios(8.3))
+ {
+     BWDIFVTContext *s = ctx->priv;
+     struct mtlBwdifParams params = {
+         .parity = parity,
+         .tff = tff,
+-        .field_end = s->yadif.current_field == YADIF_FIELD_END,
++        .field_end = field_end,
+         .shift = comp->shift,
+         .scale = comp->depth + comp->shift > 8 ? 0xFFFF : 0xFF,
+         .clip_max = (1 << comp->depth) - 1,
+@@ -134,20 +140,29 @@ static void encode_plane(AVFilterContext *ctx,
+     ff_metal_compute_encoder_dispatch(s->mtlDevice, pipeline, encoder, dst.width, dst.height);
+ }
+ 
+-static int filter(AVFilterContext *ctx, AVFrame *dst,
+-                  int parity, int tff) API_AVAILABLE(macos(10.11), ios(8.3))
++// Render nb_fields outputs of the current input frame and wait for the GPU:
++// dst[0] with the given parity, dst[1] with the other one.
++static int render_fields(AVFilterContext *ctx, AVFrame *const dst[2], int nb_fields,
++                         int parity, int tff,
++                         const int field_end[2]) API_AVAILABLE(macos(10.11), ios(8.3))
+ {
+     BWDIFVTContext *s = ctx->priv;
+     YADIFContext *y = &s->yadif;
+-    CVPixelBufferRef dst_buf = (CVPixelBufferRef)dst->data[3];
+-    // Four textures per plane, at most four planes. The GPU reads them until
+-    // the command buffer completes, so they are released after the wait.
+-    CVMetalTextureRef textures[16] = { NULL };
++    // Three sources and up to two outputs per plane, at most four planes. The
++    // GPU uses them until the command buffer completes, so they are released
++    // after the wait.
++    CVMetalTextureRef textures[20] = { NULL };
+     int nb_textures = 0, ret = 0;
+ 
+     @autoreleasepool {
+         id<MTLCommandBuffer> buffer = s->mtlQueue.commandBuffer;
+-        id<MTLComputeCommandEncoder> encoder = buffer.computeCommandEncoder;
++        id<MTLComputeCommandEncoder> encoder;
++
++        // The planes and fields do not depend on each other.
++        if (@available(macOS 10.14, iOS 12.0, tvOS 12.0, *))
++            encoder = [buffer computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
++        else
++            encoder = buffer.computeCommandEncoder;
+ 
+         if (!buffer || !encoder) {
+             av_log(ctx, AV_LOG_ERROR, "Failed to create Metal command buffer or encoder\n");
+@@ -170,21 +185,28 @@ static int filter(AVFilterContext *ctx, AVFrame *dst,
+             tex[0] = plane_texture(ctx, s->textureCache, (CVPixelBufferRef)y->prev->data[3], i, src_format, half);
+             tex[1] = plane_texture(ctx, s->textureCache, (CVPixelBufferRef)y->cur->data[3], i, src_format, half);
+             tex[2] = plane_texture(ctx, s->textureCache, (CVPixelBufferRef)y->next->data[3], i, src_format, half);
+-            tex[3] = plane_texture(ctx, s->textureCache, dst_buf, i, dst_format, half);
+-            nb_textures += 4;
+-
+-            if (!tex[0] || !tex[1] || !tex[2] || !tex[3]) {
+-                av_log(ctx, AV_LOG_ERROR, "Failed to create Metal texture for plane %d\n", i);
+-                ret = AVERROR_EXTERNAL;
+-                break;
++            for (int f = 0; f < nb_fields; f++)
++                tex[3 + f] = plane_texture(ctx, s->textureCache, (CVPixelBufferRef)dst[f]->data[3], i, dst_format, half);
++            nb_textures += 3 + nb_fields;
++
++            for (int t = 0; t < 3 + nb_fields; t++) {
++                if (!tex[t]) {
++                    av_log(ctx, AV_LOG_ERROR, "Failed to create Metal texture for plane %d\n", i);
++                    ret = AVERROR_EXTERNAL;
++                    break;
++                }
+             }
++            if (ret < 0)
++                break;
+ 
+-            encode_plane(ctx, encoder,
+-                         CVMetalTextureGetTexture(tex[3]),
+-                         CVMetalTextureGetTexture(tex[0]),
+-                         CVMetalTextureGetTexture(tex[1]),
+-                         CVMetalTextureGetTexture(tex[2]),
+-                         comp, s->mtlPipeline[s->kernel[comp->plane]], parity, tff);
++            for (int f = 0; f < nb_fields; f++)
++                encode_plane(ctx, encoder,
++                             CVMetalTextureGetTexture(tex[3 + f]),
++                             CVMetalTextureGetTexture(tex[0]),
++                             CVMetalTextureGetTexture(tex[1]),
++                             CVMetalTextureGetTexture(tex[2]),
++                             comp, s->mtlPipeline[s->kernel[comp->plane]],
++                             parity ^ f, tff, field_end[f]);
+         }
+ 
+         [encoder endEncoding];
+@@ -203,11 +225,48 @@ static int filter(AVFilterContext *ctx, AVFrame *dst,
+         if (textures[i])
+             CFRelease(textures[i]);
+     }
+-    if (ret < 0)
+-        return ret;
++    return ret;
++}
++
++static int filter(AVFilterContext *ctx, AVFrame *dst,
++                  int parity, int tff) API_AVAILABLE(macos(10.11), ios(8.3))
++{
++    BWDIFVTContext *s = ctx->priv;
++    YADIFContext *y = &s->yadif;
++    CVPixelBufferRef dst_buf;
++    int ret;
++
++    if (s->second) {
++        // The second field was rendered along with the first. dst carries the
++        // properties and gets the rendered buffer; its own goes back to the pool.
++        FFSWAP(AVBufferRef *, dst->buf[0], s->second->buf[0]);
++        FFSWAP(uint8_t *, dst->data[3], s->second->data[3]);
++        av_frame_free(&s->second);
++    } else {
++        // yadif_common.c returns the second field before it moves to the next
++        // input frame, so both fields read the same prev, cur and next. It
++        // turns BACK_END into END just before the second field.
++        const int field_end[2] = { y->current_field == YADIF_FIELD_END,
++                                   y->current_field == YADIF_FIELD_BACK_END };
++        const int both = (y->mode & 1) && parity != tff;
++        AVFrame *out[2] = { dst, NULL };
++
++        if (both) {
++            out[1] = ff_get_video_buffer(ctx->outputs[0], dst->width, dst->height);
++            if (!out[1])
++                return AVERROR(ENOMEM);
++        }
++        ret = render_fields(ctx, out, 1 + both, parity, tff, field_end);
++        if (ret < 0) {
++            av_frame_free(&out[1]);
++            return ret;
++        }
++        s->second = out[1];
++    }
+ 
+     // The pool hands out the same pixel buffer again, and propagation only adds
+     // keys, so an earlier frame's color tags would survive on an untagged one.
++    dst_buf = (CVPixelBufferRef)dst->data[3];
+     CVBufferRemoveAllAttachments(dst_buf);
+     CVBufferPropagateAttachments((CVPixelBufferRef)y->cur->data[3], dst_buf);
+     // The output is progressive. yadif_common.c clears AV_FRAME_FLAG_INTERLACED,
+@@ -227,6 +286,7 @@ static av_cold void do_uninit(AVFilterContext *ctx) API_AVAILABLE(macos(10.11),
+ {
+     BWDIFVTContext *s = ctx->priv;
+ 
++    av_frame_free(&s->second);
+     ff_yadif_uninit(ctx);
+ 
+     av_buffer_unref(&s->device_ref);

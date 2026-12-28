@@ -106,10 +106,10 @@ index 8699f03..bc958e4 100644
      { NULL }
  };
 diff --git a/libavfilter/vf_bwdif_videotoolbox.m b/libavfilter/vf_bwdif_videotoolbox.m
-index e1bd1c4..465dcf8 100644
+index ea7d533..9eb63b9 100644
 --- a/libavfilter/vf_bwdif_videotoolbox.m
 +++ b/libavfilter/vf_bwdif_videotoolbox.m
-@@ -40,6 +40,7 @@
+@@ -41,6 +41,7 @@
  
  typedef struct API_AVAILABLE(macos(10.11), ios(8.3)) BWDIFVTContext {
      YADIFContext yadif;
@@ -117,16 +117,16 @@ index e1bd1c4..465dcf8 100644
  
      AVBufferRef       *device_ref;
      AVBufferRef       *input_frames_ref;
-@@ -66,7 +67,7 @@ typedef struct API_AVAILABLE(macos(10.11), ios(8.3)) BWDIFVTContext {
+@@ -71,7 +72,7 @@ typedef struct API_AVAILABLE(macos(10.11), ios(8.3)) BWDIFVTContext {
  // Using sizeof(BWDIFVTContext) outside of an availability check will error
  // if we're targeting an older OS version, so we need to calculate the size ourselves
  // (we'll statically verify it's correct in bwdif_videotoolbox_init behind a check)
--#define BWDIF_VT_CTX_SIZE (sizeof(YADIFContext) + sizeof(void*) * 11 + sizeof(NSUInteger) * 8 + sizeof(int) * 8)
-+#define BWDIF_VT_CTX_SIZE (sizeof(YADIFContext) + sizeof(void*) * 11 + sizeof(NSUInteger) * 8 + sizeof(int) * 10)
+-#define BWDIF_VT_CTX_SIZE (sizeof(YADIFContext) + sizeof(void*) * 12 + sizeof(NSUInteger) * 8 + sizeof(int) * 8)
++#define BWDIF_VT_CTX_SIZE (sizeof(YADIFContext) + sizeof(void*) * 12 + sizeof(NSUInteger) * 8 + sizeof(int) * 10)
  
  enum { KERNEL_DEINT, KERNEL_DEINT_UV, KERNEL_DEINT_UV_8, KERNEL_DEINT_UV_10, NB_KERNELS };
  
-@@ -78,6 +79,7 @@ typedef struct API_AVAILABLE(macos(10.11), ios(8.3)) BWDIFVTContext {
+@@ -83,6 +84,7 @@ typedef struct API_AVAILABLE(macos(10.11), ios(8.3)) BWDIFVTContext {
      uint shift;
      uint scale;
      int clip_max;
@@ -134,15 +134,15 @@ index e1bd1c4..465dcf8 100644
  };
  
  // A Metal view of one plane; with half_width, a one-channel plane seen as
-@@ -113,6 +115,7 @@ static void encode_plane(AVFilterContext *ctx,
+@@ -118,6 +120,7 @@ static void encode_plane(AVFilterContext *ctx,
                           id<MTLTexture> next,
                           const AVComponentDescriptor *comp,
                           id<MTLComputePipelineState> pipeline,
 +                         int still_step,
                           int parity,
-                          int tff) API_AVAILABLE(macos(10.11), ios(8.3))
- {
-@@ -124,6 +127,7 @@ static void encode_plane(AVFilterContext *ctx,
+                          int tff,
+                          int field_end) API_AVAILABLE(macos(10.11), ios(8.3))
+@@ -130,6 +133,7 @@ static void encode_plane(AVFilterContext *ctx,
          .shift = comp->shift,
          .scale = comp->depth + comp->shift > 8 ? 0xFFFF : 0xFF,
          .clip_max = (1 << comp->depth) - 1,
@@ -150,20 +150,17 @@ index e1bd1c4..465dcf8 100644
      };
  
      [encoder setTexture:dst  atIndex:0];
-@@ -184,7 +188,11 @@ static int filter(AVFilterContext *ctx, AVFrame *dst,
-                          CVMetalTextureGetTexture(tex[0]),
-                          CVMetalTextureGetTexture(tex[1]),
-                          CVMetalTextureGetTexture(tex[2]),
--                         comp, s->mtlPipeline[s->kernel[comp->plane]], parity, tff);
-+                         comp, s->mtlPipeline[s->kernel[comp->plane]],
-+                         // 2, 4 and 8 samples away in luma, 1, 2 and 4 in a
-+                         // two-channel chroma plane.
-+                         !s->strict_still ? 0 : s->kernel[comp->plane] == KERNEL_DEINT ? 2 : 1,
-+                         parity, tff);
+@@ -206,6 +210,9 @@ static int render_fields(AVFilterContext *ctx, AVFrame *const dst[2], int nb_fie
+                              CVMetalTextureGetTexture(tex[1]),
+                              CVMetalTextureGetTexture(tex[2]),
+                              comp, s->mtlPipeline[s->kernel[comp->plane]],
++                             // 2, 4 and 8 samples away in luma, 1, 2 and 4 in a
++                             // two-channel chroma plane.
++                             !s->strict_still ? 0 : s->kernel[comp->plane] == KERNEL_DEINT ? 2 : 1,
+                              parity ^ f, tff, field_end[f]);
          }
  
-         [encoder endEncoding];
-@@ -516,6 +524,7 @@ static int config_output(AVFilterLink *link)
+@@ -576,6 +583,7 @@ static int config_output(AVFilterLink *link)
      CONST("all",        "deinterlace all frames",                       YADIF_DEINT_ALL,        "deint"),
      CONST("interlaced", "only deinterlace frames marked as interlaced", YADIF_DEINT_INTERLACED, "deint"),
      #undef OFFSET

@@ -166,7 +166,7 @@ The frameworks that call one of Apple's required-reason APIs carry their own `Pr
 
 ## Local FFmpeg patches
 
-`build.sh` applies twenty-eight patches to the FFmpeg source after checkout (each documented in place; the larger ones live in `patches/`):
+`build.sh` applies thirty patches to the FFmpeg source after checkout (each documented in place; the larger ones live in `patches/`):
 
 - **`patch_ffmpeg_yadif_videotoolbox`** (`patches/yadif-videotoolbox-one-submission.patch`): `vf_yadif_videotoolbox.m` sends each frame to the GPU once. Upstream commits a command buffer and waits for it once per plane, so an NV12 or P010 frame goes to the GPU twice and the decode thread waits twice. The planes are now dispatches in one command buffer with one wait. The output is unchanged (framemd5-identical for NV12 and P010, field and frame mode, both parities), and on an M1 a 1080p59.94 field took 1.86 ms instead of 2.34 ms (AetherEngine issue 1101).
 
@@ -230,11 +230,17 @@ The frameworks that call one of Apple's required-reason APIs carry their own `Pr
   The kernels sum with `simd_sum`, a SIMD-group reduction Metal has only on Apple7 (A14 and later) and Mac2 GPUs. Since 4.2.1 the filter refuses any other GPU at init and names `bwdif_videotoolbox` instead; AetherEngine already offered it only there, which on an Apple TV means the 4K 3rd generation.
 
   4.2.1 also carries the reporter's fixes from the first review. A frame clock that met one pts glitch no longer freezes the vote for the rest of the stream: a much smaller step needs three sightings, and the step rises again after 32 pairs without one near it. `psf_frame=0` no longer divides by zero, `psf_cut=0` no longer reads counts nobody filled (it wove true interlace, up to 1.7 dB below bwdif), and the size check is `vf_bwdif.c`'s. The GPU filter also counts every first field anew. Before, it reused the counts whenever the three source buffers had the same addresses as last time, and a pool can hand a later frame triple exactly those buffers when progressive frames pass through in between. The default output did not change with any of it. The patch is the reporter's port to n9.1 with this repo's patches, without docs and FATE tests; the upstream version waits for FFmpeg PR 26276 and a shared Metal helper.
+- **`patch_ffmpeg_bwdif_videotoolbox_both_fields`** (`patches/bwdif-videotoolbox-both-fields.patch`): with `send_field`, both output fields of an input frame go into one command buffer, so `bwdif_videotoolbox` waits for the GPU once per frame instead of twice, and the planes and fields run side by side (AetherEngine issue 1193). The output does not change. On an M1 Max a 1080i frame needs 10 to 16% less GPU time, and the caller waits 21 to 31% less. One more output frame is in use between the two calls. It has not run on an Apple TV yet.
 - **`patch_ffmpeg_bwdif_videotoolbox_strict_still`** (`patches/bwdif-videotoolbox-strict-still.patch`): adds the option `strict_still` to `bwdif_videotoolbox` and `bwdecomb_videotoolbox` (AetherEngine issue 1413, idea and first port by AttiK22). Off by default.
 
   bwdif keeps a sample as it is when nothing changed there between the neighboring frames. The inside of a letter in a news ticker passes that test when the text moves by one letter stem per field, and the letter tears. With `strict_still=1` the samples 2, 4 and 8 columns to each side have to be unchanged too.
 
   With the option off the output still equals CPU `bwdif`. With it on, a drawn ticker (28 to 54 pixel letters, 4 to 8 pixels per field) comes out at 26 dB instead of 18 to 23 dB, and a still picture stays exact.
+- **`patch_ffmpeg_bwdif_videotoolbox_strict_still_two_pass`** (`patches/bwdif-videotoolbox-strict-still-two-pass.patch`): makes `strict_still` cheaper in `bwdif_videotoolbox`, output unchanged (AetherEngine issue 1413).
+
+  A still sample tests six neighbors, and each test read eight samples again. A first pass now writes the difference of every sample once, and the second pass looks it up. On an M1 Max a 1080i frame needs 22 to 51% less GPU time with the option on. On moving 480i video the extra pass can cost more than it saves (0.050 instead of 0.040 ms on one clip).
+
+  It needs one more texture per plane, about 3 MB for 1080i NV12 and 6 MB for P010, only with the option on. `bwdecomb_videotoolbox` keeps its one-pass test and its output. It has not run on an Apple TV yet.
 - **`patch_ffmpeg_vc1_frame_threads`** (`patches/vc1-frame-threads.patch`): the `vc1` and `wmv3` decoders decode with frame threads. Upstream decodes them on one thread whatever the caller asks for, because neither declares a threading capability, so AetherEngine's software path asked for frame threads and got one. With the patch VC-1 spreads over the cores, and a seek catches up sooner (AetherEngine issue 1107). `vc1image` and `wmv3image` stay single-threaded.
 
   The patch follows the MPEG-4 Part 2 decoder. A reference picture reports the macroblock rows it has finished, and every read of a reference picture waits for the rows it needs, including reads above the top edge. The field flags that B field pictures read in direct mode move from the decoder context into one buffer per reference field picture. A reference picture that fails partway reports itself finished, so no thread waits for it forever.

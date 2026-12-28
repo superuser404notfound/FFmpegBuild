@@ -1,0 +1,446 @@
+avfilter/bwdif_videotoolbox: run strict_still in two passes
+
+With strict_still every still sample tests six neighbours, and each test read
+eight samples again. A first pass now writes the temporal difference of every
+sample once, for both fields, into a texture per plane, and the second pass
+looks the neighbours up with one read each. The arithmetic is the same, and so
+is the output. One barrier separates the two passes.
+
+diff --git a/libavfilter/metal/vf_bwdif_videotoolbox.metal b/libavfilter/metal/vf_bwdif_videotoolbox.metal
+index 8230561..c0514da 100644
+--- a/libavfilter/metal/vf_bwdif_videotoolbox.metal
++++ b/libavfilter/metal/vf_bwdif_videotoolbox.metal
+@@ -141,75 +141,46 @@ template <typename V> static inline V shr(V x, int n)
+     return floor(x * (1.0f / float(1 << n)));
+ }
+ 
+-/* bwdif's temporal difference at (x, y), a row of the missing field. Zero
+- * means nothing changed there between the neighbouring frames. */
++/* What a sample of the missing field at (x, y) reads first. diff is bwdif's
++ * temporal difference: zero means nothing changed there between the
++ * neighbouring frames. */
++template <typename V> struct Taps {
++    V c, e;          // the rows above and below, in cur
++    V p2, n2;        // this row, in the frames that hold its field
++    V d;             // their average
++    V diff0, diff;
++};
++
+ template <typename V, int SH>
+-static inline V temporal_diff(src_tex prev, src_tex cur, src_tex next, src_tex prev2, src_tex next2,
+-                              constant deintParams& p, int x, int y, int ym1, int yp1)
++static inline Taps<V> load_taps(src_tex prev, src_tex cur, src_tex next, src_tex prev2, src_tex next2,
++                                constant deintParams& p, int x, int y, int ym1, int yp1)
+ {
+     const uint s = lay_shift<SH>(p);
+-    const V c = load<V>(cur, x, ym1, s);
+-    const V e = load<V>(cur, x, yp1, s);
+-    const V diff1 = shr(abs(load<V>(prev, x, ym1, s) - c) + abs(load<V>(prev, x, yp1, s) - e), 1);
+-    const V diff2 = shr(abs(load<V>(next, x, ym1, s) - c) + abs(load<V>(next, x, yp1, s) - e), 1);
+-    return max(shr(abs(load<V>(prev2, x, y, s) - load<V>(next2, x, y, s)), 1), max(diff1, diff2));
++    Taps<V> t;
++    t.c  = load<V>(cur, x, ym1, s);
++    t.e  = load<V>(cur, x, yp1, s);
++    t.p2 = load<V>(prev2, x, y, s);
++    t.n2 = load<V>(next2, x, y, s);
++    t.d  = shr(t.p2 + t.n2, 1);
++    t.diff0 = abs(t.p2 - t.n2);
++    const V diff1 = shr(abs(load<V>(prev, x, ym1, s) - t.c) + abs(load<V>(prev, x, yp1, s) - t.e), 1);
++    const V diff2 = shr(abs(load<V>(next, x, ym1, s) - t.c) + abs(load<V>(next, x, yp1, s) - t.e), 1);
++    t.diff = max(shr(t.diff0, 1), max(diff1, diff2));
++    return t;
+ }
+ 
+ static inline bool any_lane(bool v)  { return v; }
+ static inline bool any_lane(bool2 v) { return any(v); }
+ 
+-/* The interpolated texel at (x, y), a row of the missing field, in a plane
+- * h rows high. Also used by bwdecomb_videotoolbox, which includes this file. */
+-template <typename V, int SH = -1>
+-static inline V deint_missing(src_tex prev, src_tex cur, src_tex next, constant deintParams& p,
+-                              int x, int y, int h)
++/* The rest of bwdif for a sample whose taps are read. A still sample gets the
++ * temporal average, as bwdifdsp.c returns it when nothing moved. */
++template <typename V, int SH, typename B>
++static inline V deint_finish(Taps<V> t, B still, src_tex cur, src_tex prev2, src_tex next2,
++                             constant deintParams& p, int x, int y, int h)
+ {
+     const uint s = lay_shift<SH>(p);
+-    const V zero = V(0.0f);
+-    const V cmax = V(lay_clip<SH>(p));
+-
+-    // Neighbouring rows, mirrored at the frame edges exactly as vf_bwdif.c does.
+-    const int yp1 = (y + 1) < h ? y + 1 : y - 1;
+-    const int ym1 = y > 0 ? y - 1 : y + 1;
+-
+-    if (p.field_end) {
+-        const int yp3 = (y + 3) < h ? y + 3 : y - 1;
+-        const int ym3 = y > 2 ? y - 3 : y + 1;
+-        const V interpol = shr(coef_sp[0] * (load<V>(cur, x, ym1, s) + load<V>(cur, x, yp1, s))
+-                             - coef_sp[1] * (load<V>(cur, x, ym3, s) + load<V>(cur, x, yp3, s)), 13);
+-        return clamp(interpol, zero, cmax);
+-    }
+-
+-    // In bwdifdsp.c's names, prev2 / next2 are the frames holding this row's
+-    // field, before and after, and prev / next are the frames either side of cur.
+-    const bool prev2_is_prev = (p.parity ^ p.tff) != 0;
+-    src_tex prev2 = prev2_is_prev ? prev : cur;
+-    src_tex next2 = prev2_is_prev ? cur  : next;
+-
+-    const V c = load<V>(cur, x, ym1, s);
+-    const V e = load<V>(cur, x, yp1, s);
+-    const V p2_0 = load<V>(prev2, x, y, s);
+-    const V n2_0 = load<V>(next2, x, y, s);
+-    const V d = shr(p2_0 + n2_0, 1);
+-
+-    const V temporal_diff0 = abs(p2_0 - n2_0);
+-    const V temporal_diff1 = shr(abs(load<V>(prev, x, ym1, s) - c) + abs(load<V>(prev, x, yp1, s) - e), 1);
+-    const V temporal_diff2 = shr(abs(load<V>(next, x, ym1, s) - c) + abs(load<V>(next, x, yp1, s) - e), 1);
+-    V diff = max(shr(temporal_diff0, 1), max(temporal_diff1, temporal_diff2));
+-    // bwdifdsp.c returns the temporal average before the spatial check when
+-    // nothing moved, so this test uses diff as it stands here.
+-    auto still = diff == zero;
+-    // Text that moves by one letter stem per field looks unchanged in all three
+-    // differences inside a stem, and the temporal average then tears it. With
+-    // strict_still a sample is still only if its neighbours in the row are too.
+-    if (p.still_step && any_lane(still)) {
+-        const int last = int(cur.get_width()) - 1;
+-        for (int i = 0; i < 6 && any_lane(still); i++) {
+-            const int dx = (i & 1 ? 1 : -1) * (p.still_step << (i >> 1));
+-            still = still && temporal_diff<V, SH>(prev, cur, next, prev2, next2, p,
+-                                                  clamp(x + dx, 0, last), y, ym1, yp1) == zero;
+-        }
+-    }
++    const V c = t.c, e = t.e, d = t.d;
++    V diff = t.diff;
+ 
+     const bool edge = (y < 4) || ((y + 5) > h);
+     // filter_edge runs the spatial check only away from the outermost rows.
+@@ -231,13 +202,13 @@ static inline V deint_missing(src_tex prev, src_tex cur, src_tex next, constant
+ 
+         if (!edge) {
+             const V c3 = load<V>(cur, x, y - 3, s) + load<V>(cur, x, y + 3, s);
+-            const V hf = shr(coef_hf[0] * (p2_0 + n2_0)
++            const V hf = shr(coef_hf[0] * (t.p2 + t.n2)
+                            - coef_hf[1] * (p2_m2 + n2_m2 + p2_p2 + n2_p2)
+                            + coef_hf[2] * (load<V>(prev2, x, y - 4, s) + load<V>(next2, x, y - 4, s)
+                                          + load<V>(prev2, x, y + 4, s) + load<V>(next2, x, y + 4, s)), 2);
+             const V temporal = shr(hf + coef_lf[0] * (c + e) - coef_lf[1] * c3, 13);
+             const V spatial  = shr(coef_sp[0] * (c + e) - coef_sp[1] * c3, 13);
+-            interpol = select(spatial, temporal, abs(c - e) > temporal_diff0);
++            interpol = select(spatial, temporal, abs(c - e) > t.diff0);
+         } else {
+             interpol = shr(c + e, 1);
+         }
+@@ -246,10 +217,51 @@ static inline V deint_missing(src_tex prev, src_tex cur, src_tex next, constant
+     }
+ 
+     interpol = clamp(interpol, d - diff, d + diff);
+-    interpol = clamp(interpol, zero, cmax);
++    interpol = clamp(interpol, V(0.0f), V(lay_clip<SH>(p)));
+     return select(interpol, d, still);
+ }
+ 
++/* The interpolated texel at (x, y), a row of the missing field, in a plane
++ * h rows high. Also used by bwdecomb_videotoolbox, which includes this file. */
++template <typename V, int SH = -1>
++static inline V deint_missing(src_tex prev, src_tex cur, src_tex next, constant deintParams& p,
++                              int x, int y, int h)
++{
++    // Neighbouring rows, mirrored at the frame edges exactly as vf_bwdif.c does.
++    const int yp1 = (y + 1) < h ? y + 1 : y - 1;
++    const int ym1 = y > 0 ? y - 1 : y + 1;
++
++    if (p.field_end) {
++        const uint s = lay_shift<SH>(p);
++        const int yp3 = (y + 3) < h ? y + 3 : y - 1;
++        const int ym3 = y > 2 ? y - 3 : y + 1;
++        const V interpol = shr(coef_sp[0] * (load<V>(cur, x, ym1, s) + load<V>(cur, x, yp1, s))
++                             - coef_sp[1] * (load<V>(cur, x, ym3, s) + load<V>(cur, x, yp3, s)), 13);
++        return clamp(interpol, V(0.0f), V(lay_clip<SH>(p)));
++    }
++
++    // In bwdifdsp.c's names, prev2 / next2 are the frames holding this row's
++    // field, before and after, and prev / next are the frames either side of cur.
++    const bool prev2_is_prev = (p.parity ^ p.tff) != 0;
++    src_tex prev2 = prev2_is_prev ? prev : cur;
++    src_tex next2 = prev2_is_prev ? cur  : next;
++
++    const Taps<V> t = load_taps<V, SH>(prev, cur, next, prev2, next2, p, x, y, ym1, yp1);
++    auto still = t.diff == V(0.0f);
++    // Text that moves by one letter stem per field looks unchanged in all three
++    // differences inside a stem, and the temporal average then tears it. With
++    // strict_still a sample is still only if its neighbours in the row are too.
++    if (p.still_step && any_lane(still)) {
++        const int last = int(cur.get_width()) - 1;
++        for (int i = 0; i < 6 && any_lane(still); i++) {
++            const int dx = (i & 1 ? 1 : -1) * (p.still_step << (i >> 1));
++            still = still && load_taps<V, SH>(prev, cur, next, prev2, next2, p,
++                                              clamp(x + dx, 0, last), y, ym1, yp1).diff == V(0.0f);
++        }
++    }
++    return deint_finish<V, SH>(t, still, cur, prev2, next2, p, x, y, h);
++}
++
+ template <typename V, int SH>
+ static inline void deint_plane(texture2d<float, access::write> dst, src_tex prev, src_tex cur,
+                                src_tex next, constant deintParams& p, uint2 pos)
+@@ -294,3 +306,86 @@ DEINT_KERNEL("deint",       float,  -1)
+ DEINT_KERNEL("deint_uv",    float2, -1)
+ DEINT_KERNEL("deint_uv_8",  float2,  0)
+ DEINT_KERNEL("deint_uv_10", float2,  6)
++
++/* strict_still for two-lane planes, in two passes. The one-pass kernels read
++ * eight samples for each neighbour of a still sample. still_diff writes the
++ * temporal difference of every sample once, for both fields (even rows in xy,
++ * odd rows in zw), and deint_still looks its neighbours' up with one read
++ * each. The arithmetic and the output are the one-pass kernels'. */
++typedef texture2d<ushort, access::read> src16_tex;
++
++template <int SH>
++kernel void still_diff(texture2d<float, access::write> dst [[texture(0)]],
++                       src16_tex prev [[texture(1)]], src16_tex cur [[texture(2)]], src16_tex next [[texture(3)]],
++                       texture2d<ushort, access::write> out [[texture(4)]],
++                       constant deintParams& p [[buffer(4)]], uint2 pos [[thread_position_in_grid]])
++{
++    // The rows are mirrored at the picture's edge. A source buffer can be larger.
++    const int w = int(dst.get_width()), h = int(dst.get_height());
++    const int x = int(pos.x), y = int(pos.y) * 2;
++    if (x >= w || y >= h)
++        return;
++    // The even and the odd row, and the rows above and below them, mirrored.
++    const int r[4] = { y > 0 ? y - 1 : y + 1, y, (y + 1) < h ? y + 1 : y - 1, (y + 2) < h ? y + 2 : y };
++    half2 a[4], b[4], c[4];
++    for (int i = 0; i < 4; i++) {
++        a[i] = half2(prev.read(uint2(x, r[i])).xy >> SH);
++        b[i] = half2(cur.read(uint2(x, r[i])).xy >> SH);
++        c[i] = half2(next.read(uint2(x, r[i])).xy >> SH);
++    }
++    // Samples have at most 10 bits, so their sums are exact in halves. The
++    // even rows are missing when the odd field is kept (parity 1).
++    const half2 even = p.tff ? abs(b[1] - c[1]) : abs(a[1] - b[1]);
++    const half2 odd  = p.tff ? abs(a[2] - b[2]) : abs(b[2] - c[2]);
++    const half2 e = max(even, max(abs(a[0] - b[0]) + abs(a[2] - b[2]), abs(c[0] - b[0]) + abs(c[2] - b[2])));
++    const half2 o = max(odd,  max(abs(a[1] - b[1]) + abs(a[3] - b[3]), abs(c[1] - b[1]) + abs(c[3] - b[3])));
++    out.write(ushort4(ushort2(e), ushort2(o)) >> 1, pos);
++}
++
++template <int SH>
++kernel void deint_still(texture2d<float, access::write> dst [[texture(0)]],
++                        src_tex prev [[texture(1)]], src_tex cur [[texture(2)]], src_tex next [[texture(3)]],
++                        src16_tex diff [[texture(4)]],
++                        constant deintParams& p [[buffer(4)]], uint2 pos [[thread_position_in_grid]])
++{
++    const int w = int(dst.get_width()), h = int(dst.get_height());
++    const int x = int(pos.x), y = int(pos.y);
++    if (x >= w || y >= h)
++        return;
++    if (uint(y) % 2 == p.parity) {
++        dst.write(float4(cur.read(pos)) / lay_scale<SH>(p), pos);
++        return;
++    }
++    const uint row = uint(y) / 2;
++    const bool prev2_is_prev = (p.parity ^ p.tff) != 0;
++    src_tex prev2 = prev2_is_prev ? prev : cur;
++    src_tex next2 = prev2_is_prev ? cur  : next;
++    const ushort4 both = diff.read(uint2(x, row));
++    const ushort2 own = y & 1 ? both.zw : both.xy;
++    bool2 still = own == 0;
++    if (any(still)) {
++        ushort4 m = 0;
++        for (int i = 0; i < 6; i++)
++            m |= diff.read(uint2(clamp(x + (i & 1 ? 1 : -1) * (1 << (i >> 1)), 0, w - 1), row));
++        still = still && (y & 1 ? m.zw : m.xy) == 0;
++    }
++    Taps<float2> t;
++    t.p2 = load<float2>(prev2, x, y, SH);
++    t.n2 = load<float2>(next2, x, y, SH);
++    t.d  = shr(t.p2 + t.n2, 1);
++    t.c = load<float2>(cur, x, y > 0 ? y - 1 : y + 1, SH);
++    t.e = load<float2>(cur, x, (y + 1) < h ? y + 1 : y - 1, SH);
++    t.diff0 = abs(t.p2 - t.n2);
++    t.diff  = float2(own);
++    dst.write(store_value<SH>(deint_finish<float2, SH>(t, still, cur, prev2, next2, p, x, y, h), p), pos);
++}
++
++#define STILL_KERNEL(n1, n2, SH)                                                    \
++template [[host_name(n1)]] kernel void still_diff<SH>(                              \
++    texture2d<float, access::write>, src16_tex, src16_tex,                          \
++    src16_tex, texture2d<ushort, access::write>, constant deintParams&, uint2);     \
++template [[host_name(n2)]] kernel void deint_still<SH>(                             \
++    texture2d<float, access::write>, src_tex, src_tex, src_tex, src16_tex,          \
++    constant deintParams&, uint2);
++STILL_KERNEL("still_diff_8",  "deint_still_8",  0)
++STILL_KERNEL("still_diff_10", "deint_still_10", 6)
+diff --git a/libavfilter/vf_bwdif_videotoolbox.m b/libavfilter/vf_bwdif_videotoolbox.m
+index 9eb63b9..0118853 100644
+--- a/libavfilter/vf_bwdif_videotoolbox.m
++++ b/libavfilter/vf_bwdif_videotoolbox.m
+@@ -51,10 +51,14 @@ typedef struct API_AVAILABLE(macos(10.11), ios(8.3)) BWDIFVTContext {
+     id<MTLLibrary> mtlLibrary;
+     id<MTLCommandQueue> mtlQueue;
+     // One per kernel, in the order of kernel_names.
+-    id<MTLComputePipelineState> mtlPipeline[4];
++    id<MTLComputePipelineState> mtlPipeline[8];
+ 
+     CVMetalTextureCacheRef textureCache;
+ 
++    // With strict_still, per plane: the temporal differences of both fields,
++    // written by a first pass. Unset for planes that run in one pass.
++    id<MTLTexture> diff[4];
++
+     // Per plane, chosen in config_output: the texture formats (the sources
+     // are read through integer views, the output is written unorm), the
+     // kernel, and whether a one-channel plane is viewed as two channels at
+@@ -72,9 +76,18 @@ typedef struct API_AVAILABLE(macos(10.11), ios(8.3)) BWDIFVTContext {
+ // Using sizeof(BWDIFVTContext) outside of an availability check will error
+ // if we're targeting an older OS version, so we need to calculate the size ourselves
+ // (we'll statically verify it's correct in bwdif_videotoolbox_init behind a check)
+-#define BWDIF_VT_CTX_SIZE (sizeof(YADIFContext) + sizeof(void*) * 12 + sizeof(NSUInteger) * 8 + sizeof(int) * 10)
+-
+-enum { KERNEL_DEINT, KERNEL_DEINT_UV, KERNEL_DEINT_UV_8, KERNEL_DEINT_UV_10, NB_KERNELS };
++#define BWDIF_VT_CTX_SIZE (sizeof(YADIFContext) + sizeof(void*) * 20 + sizeof(NSUInteger) * 8 + sizeof(int) * 10)
++
++enum {
++    KERNEL_DEINT, KERNEL_DEINT_UV,
++    // The two passes of strict_still, in the same order of sample layouts.
++    KERNEL_DEINT_UV_8, KERNEL_DEINT_UV_10,
++    KERNEL_DIFF_8, KERNEL_DIFF_10,
++    KERNEL_STILL_8, KERNEL_STILL_10,
++    NB_KERNELS
++};
++#define KERNEL_TO_DIFF  (KERNEL_DIFF_8  - KERNEL_DEINT_UV_8)
++#define KERNEL_TO_STILL (KERNEL_STILL_8 - KERNEL_DEINT_UV_8)
+ 
+ // Must match struct deintParams in metal/vf_bwdif_videotoolbox.metal.
+ struct mtlBwdifParams {
+@@ -119,7 +132,8 @@ static void encode_plane(AVFilterContext *ctx,
+                          id<MTLTexture> cur,
+                          id<MTLTexture> next,
+                          const AVComponentDescriptor *comp,
+-                         id<MTLComputePipelineState> pipeline,
++                         int kernel,
++                         id<MTLTexture> diff,
+                          int still_step,
+                          int parity,
+                          int tff,
+@@ -141,7 +155,13 @@ static void encode_plane(AVFilterContext *ctx,
+     [encoder setTexture:cur  atIndex:2];
+     [encoder setTexture:next atIndex:3];
+     [encoder setBytes:&params length:sizeof(params) atIndex:4];
+-    ff_metal_compute_encoder_dispatch(s->mtlDevice, pipeline, encoder, dst.width, dst.height);
++    if (diff)
++        [encoder setTexture:diff atIndex:4];
++    // The first pass has one thread per row pair. It reads only dst's size.
++    if (kernel == KERNEL_DIFF_8 || kernel == KERNEL_DIFF_10)
++        ff_metal_compute_encoder_dispatch(s->mtlDevice, s->mtlPipeline[kernel], encoder, diff.width, diff.height);
++    else
++        ff_metal_compute_encoder_dispatch(s->mtlDevice, s->mtlPipeline[kernel], encoder, dst.width, dst.height);
+ }
+ 
+ // Render nb_fields outputs of the current input frame and wait for the GPU:
+@@ -162,7 +182,8 @@ static int render_fields(AVFilterContext *ctx, AVFrame *const dst[2], int nb_fie
+         id<MTLCommandBuffer> buffer = s->mtlQueue.commandBuffer;
+         id<MTLComputeCommandEncoder> encoder;
+ 
+-        // The planes and fields do not depend on each other.
++        // The planes and fields do not depend on each other, only the second
++        // pass of strict_still on the first.
+         if (@available(macOS 10.14, iOS 12.0, tvOS 12.0, *))
+             encoder = [buffer computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
+         else
+@@ -203,13 +224,35 @@ static int render_fields(AVFilterContext *ctx, AVFrame *const dst[2], int nb_fie
+             if (ret < 0)
+                 break;
+ 
++            // A first field at a stream end needs no differences.
++            if (s->diff[comp->plane] && !field_end[0])
++                encode_plane(ctx, encoder,
++                             CVMetalTextureGetTexture(tex[3]),
++                             CVMetalTextureGetTexture(tex[0]),
++                             CVMetalTextureGetTexture(tex[1]),
++                             CVMetalTextureGetTexture(tex[2]),
++                             comp, s->kernel[comp->plane] + KERNEL_TO_DIFF, s->diff[comp->plane],
++                             0, parity, tff, 0);
++        }
++        if (@available(macOS 10.14, iOS 12.0, tvOS 12.0, *))
++            [encoder memoryBarrierWithScope:MTLBarrierScopeTextures];
++
++        for (int i = 0; ret >= 0 && i < y->csp->nb_components; i++) {
++            const AVComponentDescriptor *comp = &y->csp->comp[i];
++            CVMetalTextureRef *tex;
++            int two_pass;
++            if (comp->plane < i)
++                continue;
++            tex = &textures[i * (3 + nb_fields)];
++            two_pass = s->diff[comp->plane] && !field_end[0];
+             for (int f = 0; f < nb_fields; f++)
+                 encode_plane(ctx, encoder,
+                              CVMetalTextureGetTexture(tex[3 + f]),
+                              CVMetalTextureGetTexture(tex[0]),
+                              CVMetalTextureGetTexture(tex[1]),
+                              CVMetalTextureGetTexture(tex[2]),
+-                             comp, s->mtlPipeline[s->kernel[comp->plane]],
++                             comp, s->kernel[comp->plane] + (two_pass && !field_end[f] ? KERNEL_TO_STILL : 0),
++                             two_pass && !field_end[f] ? s->diff[comp->plane] : nil,
+                              // 2, 4 and 8 samples away in luma, 1, 2 and 4 in a
+                              // two-channel chroma plane.
+                              !s->strict_still ? 0 : s->kernel[comp->plane] == KERNEL_DEINT ? 2 : 1,
+@@ -300,6 +343,8 @@ static av_cold void do_uninit(AVFilterContext *ctx) API_AVAILABLE(macos(10.11),
+     av_buffer_unref(&s->input_frames_ref);
+     s->input_frames = NULL;
+ 
++    for (int i = 0; i < 4; i++)
++        ff_objc_release(&s->diff[i]);
+     for (int i = 0; i < NB_KERNELS; i++)
+         ff_objc_release(&s->mtlPipeline[i]);
+     ff_objc_release(&s->mtlQueue);
+@@ -356,8 +401,12 @@ static av_cold int do_init(AVFilterContext *ctx) API_AVAILABLE(macos(10.11), ios
+     for (int i = 0; i < NB_KERNELS; i++) {
+         static NSString *const kernel_names[NB_KERNELS] = {
+             @"deint", @"deint_uv", @"deint_uv_8", @"deint_uv_10",
++            @"still_diff_8", @"still_diff_10", @"deint_still_8", @"deint_still_10",
+         };
+-        id<MTLFunction> function = [s->mtlLibrary newFunctionWithName:kernel_names[i]];
++        id<MTLFunction> function;
++        if (i >= KERNEL_DIFF_8 && !s->strict_still)
++            break;
++        function = [s->mtlLibrary newFunctionWithName:kernel_names[i]];
+         if (!function) {
+             av_log(ctx, AV_LOG_ERROR, "Failed to create Metal function!\n");
+             goto fail;
+@@ -366,6 +415,12 @@ static av_cold int do_init(AVFilterContext *ctx) API_AVAILABLE(macos(10.11), ios
+             newComputePipelineStateWithFunction:function
+             error:&err];
+         ff_objc_release(&function);
++        if (err && i >= KERNEL_DIFF_8) {
++            // strict_still runs in one pass then, slower, with the same output.
++            av_log(ctx, AV_LOG_WARNING, "No two-pass strict_still: %s\n", err.description.UTF8String);
++            err = nil;
++            continue;
++        }
+         if (err) {
+             av_log(ctx, AV_LOG_ERROR, "Failed to create Metal compute pipeline: %s\n", err.description.UTF8String);
+             goto fail;
+@@ -494,6 +549,21 @@ static int do_config_output(AVFilterLink *link) API_AVAILABLE(macos(10.11), ios(
+             s->kernel[comp->plane] = KERNEL_DEINT_UV_10;
+         else
+             s->kernel[comp->plane] = KERNEL_DEINT_UV;
++        if (s->strict_still && (s->kernel[comp->plane] == KERNEL_DEINT_UV_8 ||
++                                s->kernel[comp->plane] == KERNEL_DEINT_UV_10) && !s->diff[comp->plane] &&
++            s->mtlPipeline[s->kernel[comp->plane] + KERNEL_TO_DIFF] &&
++            s->mtlPipeline[s->kernel[comp->plane] + KERNEL_TO_STILL]) {
++            int plane_h = comp->plane ? AV_CEIL_RSHIFT(ctx->inputs[0]->h, desc->log2_chroma_h) : ctx->inputs[0]->h;
++            MTLTextureDescriptor *td =
++                [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pixel_size == 1 ? MTLPixelFormatRGBA8Uint : MTLPixelFormatRGBA16Uint
++                                                                   width:plane_w >> s->half_width[comp->plane]
++                                                                  height:(plane_h + 1) / 2
++                                                               mipmapped:NO];
++            td.storageMode = MTLStorageModePrivate;
++            td.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
++            // Without it the plane runs in one pass, slower, with the same output.
++            s->diff[comp->plane] = [s->mtlDevice newTextureWithDescriptor:td];
++        }
+     }
+     // The kernel reads up to four rows away and mirrors at most three, as vf_bwdif.c does.
+     if (AV_CEIL_RSHIFT(ctx->inputs[0]->w, desc->log2_chroma_w) < 3 ||
