@@ -62,7 +62,7 @@ The `spdif` muxer wraps AC-3, E-AC-3, DTS (core and DTS-HD) and TrueHD into IEC 
 ./build.sh --without-dtsx-heights   # leave out the DTS:X height patch, see below
 ```
 
-Needs Xcode 16+ and roughly 10-30 minutes depending on your machine. All sources (FFmpeg, dav1d, zimg, libzvbi) clone on first run.
+Needs Xcode 16+, nasm (`brew install nasm`, for the x86_64 assembly) and roughly 10-30 minutes depending on your machine. All sources (FFmpeg, dav1d, zimg, libzvbi) clone on first run.
 
 Later runs reuse the FFmpeg source only if it was patched by exactly the current `build.sh` and `patches/` with the same DTS:X switch. `build/ffmpeg-src.patched` holds a hash of those inputs, and any difference re-clones the source. Before 3.19.2 a tree patched by an older revision of a patch was kept and built silently, because each patch function skips a patch it finds already applied.
 
@@ -353,7 +353,7 @@ The binaries are built on a local Mac, not in CI, so there is no attestation. In
 - the upstream tag and resolved commit of FFmpeg, dav1d, zimg and libzvbi, and a SHA-256 over the changes the patch functions made to each tree (tracked edits plus added files such as the libzvbi stub),
 - the SHA-256 of `build.sh` and of every file in `patches/`,
 - whether the DTS:X height patch was applied or left out (`--without-dtsx-heights`; a record without that line applied it),
-- macOS, Xcode, clang and SDK versions, and the versions of meson, ninja, autotools and pkg-config,
+- macOS, Xcode, clang and SDK versions, and the versions of meson, ninja, nasm, autotools and pkg-config,
 - FFmpeg's configure line for every slice, as recorded in its `config.h`,
 - the SHA-256 of every shipped binary.
 
