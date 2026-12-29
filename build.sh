@@ -599,6 +599,9 @@ COMMON_FLAGS=(
     --enable-decoder=vp9 --enable-decoder=av1 --enable-decoder=libdav1d
     --enable-decoder=mpeg2video --enable-decoder=mpeg4 --enable-decoder=vc1
     --enable-decoder=qtrle
+    # H.266 / VVC, FFmpeg's native decoder (LGPL, no external library). VideoToolbox has
+    # no VVC decoder (26.5 SDKs), so software is the only way to play it.
+    --enable-decoder=vvc
     # Legacy Microsoft video, the MPEG-4-family tail that pre-2005 AVI rips and
     # WMV-era remuxes still carry (FFmpegBuild#3). All are native libavcodec
     # decoders under FFmpeg's LGPL-2.1-or-later terms: no external library, no GPL
@@ -719,6 +722,9 @@ COMMON_FLAGS=(
     --enable-parser=mpegaudio --enable-parser=mpeg4video
     --enable-parser=mpegvideo --enable-parser=opus --enable-parser=vorbis
     --enable-parser=vp8 --enable-parser=vp9 --enable-parser=av1
+    # Without the parser, MPEG-TS plays but marks no VVC keyframes (0 of 36 in a test clip),
+    # so a seek finds no packet to start from. MP4 and Matroska carry the flag themselves.
+    --enable-parser=vvc
     # rmdec requests timestamp parsing for RealVideo. Without rv34, B pictures
     # can carry the following reference picture's time plus 1-3 ms. Matroska
     # RV30/RV40 goes through it too (PARSE_HEADERS still takes parser->pts);
