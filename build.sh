@@ -824,6 +824,9 @@ build_one() {
 
     local ASM_FLAGS=(--enable-neon)
     [[ "${ARCH}" == "x86_64" ]] && ASM_FLAGS=(--disable-asm --disable-neon)
+    # Intel Macs decode real files with this slice, so it gets FFmpeg's x86 assembly. The
+    # simulator and Mac Catalyst x86_64 slices stay plain C.
+    [[ "${KEY}" == "macos-x86_64" ]] && ASM_FLAGS=(--enable-x86asm --disable-neon)
 
     # Metal shader cross-compilation for yadif_videotoolbox. The compiled
     # metallib is embedded into libavfilter and loaded at runtime with
@@ -1263,7 +1266,7 @@ record_build_inputs() {
         for SDK in iphoneos iphonesimulator appletvos appletvsimulator xros xrsimulator macosx; do
             echo "SDK        ${SDK} $(xcrun --sdk "${SDK}" --show-sdk-version) ($(xcrun --sdk "${SDK}" --show-sdk-build-version))"
         done
-        for T in meson ninja autoconf automake glibtool pkg-config; do
+        for T in meson ninja nasm autoconf automake glibtool pkg-config; do
             echo "${(r:11:)T}$(first_line "${T}" --version)"
         done
         echo "perl       $(perl -e 'print $^V')"
@@ -1870,6 +1873,13 @@ echo "║  FFmpegBuild: FFmpeg + dav1d (AV1)  ║"
 echo "║  VideoToolbox HW + Metal ready      ║"
 echo "║  Linkage: ${LINKAGE}                     ║"
 echo "╚══════════════════════════════════════╝"
+
+# nasm assembles FFmpeg's macos-x86_64 slice and every x86_64 slice of dav1d. Checked here, so
+# that a missing one is reported before anything is cloned or built.
+if ! command -v nasm >/dev/null; then
+    echo "ERROR: nasm not found, the macos-x86_64 slice needs it (brew install nasm)"
+    exit 1
+fi
 
 fetch_ffmpeg
 patch_ffmpeg_yadif_videotoolbox
