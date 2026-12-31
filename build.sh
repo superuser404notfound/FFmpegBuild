@@ -1868,6 +1868,23 @@ patch_ffmpeg_crc_aarch64_lgpl() {
     }
 }
 
+patch_ffmpeg_bwdecomb_videotoolbox_tickers() {
+    # AetherEngine #1230. In tiles that move, bwdif's test for a still sample also looks at the
+    # columns next to it (hmotion), so that a ticker's repeating letters are not taken for still.
+    # On by default in bwdecomb and bwdecomb_videotoolbox, hmotion=0 gives the output from before.
+    # Both output fields of a frame now go into one command buffer. It touches the strict_still
+    # code of vf_bwdif_videotoolbox.metal, so it runs after the bwdif_videotoolbox steps.
+    local P="${SCRIPT_DIR}/patches/bwdecomb-videotoolbox-tickers.patch"
+    if grep -q "hmotion" "${FFMPEG_SRC}/libavfilter/vf_bwdecomb_videotoolbox.m"; then
+        return
+    fi
+    echo "→ Patching FFmpeg: bwdecomb_videotoolbox keeps moving tickers whole (AetherEngine #1230)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: bwdecomb-videotoolbox-tickers patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
 echo "╔══════════════════════════════════════╗"
 echo "║  FFmpegBuild: FFmpeg + dav1d (AV1)  ║"
 echo "║  VideoToolbox HW + Metal ready      ║"
@@ -1912,6 +1929,7 @@ patch_ffmpeg_vc1_aarch64_overflow
 patch_ffmpeg_vc1_loop_filter
 patch_ffmpeg_ac3dsp_aarch64_lgpl
 patch_ffmpeg_crc_aarch64_lgpl
+patch_ffmpeg_bwdecomb_videotoolbox_tickers
 ffmpeg_patch_stamp > "${FFMPEG_PATCH_STAMP}"
 fetch_dav1d
 fetch_zimg
