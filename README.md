@@ -312,6 +312,9 @@ The frameworks that call one of Apple's required-reason APIs carry their own `Pr
   Both output fields of a frame go into one command buffer. The patch also changes `strict_still` in `bwdif_videotoolbox`'s one-pass shader code, which `bwdecomb_videotoolbox` shares: the neighbors stop at the picture's right edge, not at the edge of a source buffer that can be wider. With a buffer of the picture's size the output is the same.
 
   The CPU filter has no `strict_still`. Without it the two filters give the same output, which `Tests/bwdecomb-videotoolbox/` checks. It has not run on an Apple TV yet.
+- **`patch_ffmpeg_bwdecomb_videotoolbox_comb_check`** (`patches/bwdecomb-videotoolbox-comb-check.patch`): lowers `pw_thresh` from 4 to 2 in `bwdecomb` and `bwdecomb_videotoolbox` (AetherEngine issue 1501). **This changes the output without options.** `pw_thresh=4` is the output from before.
+
+  After a weave, a sample that sticks out from the lines above and below by more than this keeps bwdif's value. At 4, faint comb lines could stay on soft edges. Clean, sharp 25p and 30p pictures lose some of the detail the weave gives back.
 
 ### Patches that went upstream
 

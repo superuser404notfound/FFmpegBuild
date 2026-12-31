@@ -1,0 +1,34 @@
+avfilter/bwdecomb: a stricter comb check after the weave
+
+pw_thresh goes from 4 to 2 by default, in bwdecomb and bwdecomb_videotoolbox.
+A woven sample that lies beyond both kept neighbors by more than this keeps
+bwdif's sample. At 4, faint comb lines could stay on soft edges.
+
+THIS CHANGES THE DEFAULT OUTPUT. pw_thresh=4 gives the output from before.
+
+diff --git a/libavfilter/vf_bwdecomb.c b/libavfilter/vf_bwdecomb.c
+index 9f84f8e..ef1ad88 100644
+--- a/libavfilter/vf_bwdecomb.c
++++ b/libavfilter/vf_bwdecomb.c
+@@ -670,7 +670,7 @@ static const AVOption bwdecomb_options[] = {
+     { "psf_ccombpel", "set the chroma combing, in luma samples, a 16x16 tile may have and still be woven", OFFSET(psf_ccombpel), AV_OPT_TYPE_INT, {.i64=64}, 0, 256, FLAGS },
+     { "psf_mratio",  "set how many times more the cross pairing must comb than cur", OFFSET(psf_mratio), AV_OPT_TYPE_INT, {.i64=3}, 0, 64, FLAGS },
+     { "match_share", "set the share of moving tiles that must match, in 16ths", OFFSET(match_share), AV_OPT_TYPE_INT, {.i64=3}, 0, 16, FLAGS },
+-    { "pw_thresh",   "keep bwdif's sample where the woven one lies beyond both kept neighbors by more than this, in 8-bit units, on two rows (0 disables)", OFFSET(pw_thresh), AV_OPT_TYPE_INT, {.i64=4}, 0, 255, FLAGS },
++    { "pw_thresh",   "keep bwdif's sample where the woven one lies beyond both kept neighbors by more than this, in 8-bit units, on two rows (0 disables)", OFFSET(pw_thresh), AV_OPT_TYPE_INT, {.i64=2}, 0, 255, FLAGS },
+     { "pw_cont",     "also require the woven sample two rows above or below to comb the same way", OFFSET(pw_cont), AV_OPT_TYPE_BOOL, {.i64=1}, 0, 1, FLAGS },
+     { "pw_dilate",   "also keep bwdif's sample next to a combed one, horizontally", OFFSET(pw_dilate), AV_OPT_TYPE_BOOL, {.i64=1}, 0, 1, FLAGS },
+     { "match_smooth", "set the length of the running mean that gates matching, as a power of two (0: no gate)", OFFSET(match_smooth), AV_OPT_TYPE_INT, {.i64=3}, 0, 8, FLAGS },
+diff --git a/libavfilter/vf_bwdecomb_videotoolbox.m b/libavfilter/vf_bwdecomb_videotoolbox.m
+index 5ed8f05..8b9dde2 100644
+--- a/libavfilter/vf_bwdecomb_videotoolbox.m
++++ b/libavfilter/vf_bwdecomb_videotoolbox.m
+@@ -841,7 +841,7 @@ static int config_output(AVFilterLink *link)
+     { "psf_chroma",   "count combing in the chroma planes too",          OFFSET(psf_chroma),   AV_OPT_TYPE_BOOL, {.i64=1},   0, 1,    FLAGS },
+     { "psf_ccombpel", "set the chroma combing, in luma samples, a tile may have", OFFSET(psf_ccombpel), AV_OPT_TYPE_INT, {.i64=64}, 0, 256, FLAGS },
+     { "psf_mratio",   "set how many times more the cross pairing must comb", OFFSET(psf_mratio), AV_OPT_TYPE_INT, {.i64=3}, 0, 64, FLAGS },
+-    { "pw_thresh",    "keep bwdif's sample where the weave would comb, in 8-bit units (0 disables)", OFFSET(pw_thresh), AV_OPT_TYPE_INT, {.i64=4}, 0, 255, FLAGS },
++    { "pw_thresh",    "keep bwdif's sample where the weave would comb, in 8-bit units (0 disables)", OFFSET(pw_thresh), AV_OPT_TYPE_INT, {.i64=2}, 0, 255, FLAGS },
+     { "pw_cont",      "also require the sample two rows away to comb", OFFSET(pw_cont), AV_OPT_TYPE_BOOL, {.i64=1}, 0, 1, FLAGS },
+     { "pw_dilate",    "also keep bwdif's sample next to a combed one",   OFFSET(pw_dilate), AV_OPT_TYPE_BOOL, {.i64=1}, 0, 1, FLAGS },
+     { "hmotion",      "from this much motion in a tile, in 8-bit units, bwdif's motion measure also looks at the neighboring columns (0 disables)", OFFSET(hmotion), AV_OPT_TYPE_INT, {.i64=22}, 0, 255, FLAGS },

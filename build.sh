@@ -1885,6 +1885,22 @@ patch_ffmpeg_bwdecomb_videotoolbox_tickers() {
     }
 }
 
+patch_ffmpeg_bwdecomb_videotoolbox_comb_check() {
+    # AetherEngine #1501. Lowers pw_thresh, the comb check after the weave, from 4 to 2 in bwdecomb
+    # and bwdecomb_videotoolbox: at 4, faint comb lines could stay on soft edges where bwdif has
+    # none. Changes the default output, pw_thresh=4 is the output from before. Runs after the
+    # tickers step.
+    local P="${SCRIPT_DIR}/patches/bwdecomb-videotoolbox-comb-check.patch"
+    if grep '"pw_thresh"' "${FFMPEG_SRC}/libavfilter/vf_bwdecomb_videotoolbox.m" | grep -q '{.i64=2}'; then
+        return
+    fi
+    echo "→ Patching FFmpeg: bwdecomb_videotoolbox checks its weave for combing more strictly (AetherEngine #1501)"
+    git -C "${FFMPEG_SRC}" apply "${P}" || {
+        echo "ERROR: bwdecomb-videotoolbox-comb-check patch did not apply (upstream source changed?)"
+        exit 1
+    }
+}
+
 echo "╔══════════════════════════════════════╗"
 echo "║  FFmpegBuild: FFmpeg + dav1d (AV1)  ║"
 echo "║  VideoToolbox HW + Metal ready      ║"
@@ -1930,6 +1946,7 @@ patch_ffmpeg_vc1_loop_filter
 patch_ffmpeg_ac3dsp_aarch64_lgpl
 patch_ffmpeg_crc_aarch64_lgpl
 patch_ffmpeg_bwdecomb_videotoolbox_tickers
+patch_ffmpeg_bwdecomb_videotoolbox_comb_check
 ffmpeg_patch_stamp > "${FFMPEG_PATCH_STAMP}"
 fetch_dav1d
 fetch_zimg
