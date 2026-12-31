@@ -767,7 +767,6 @@ index bc958e44d0..5ed8f055b2 100644
 +    }
 +}
 +
-+
 +/* Render nb_fields outputs of the current input frame and wait for the GPU:
 + * dst[0] with the given parity, dst[1] with the other one. The frame vote
 + * advances in that order. */
@@ -799,7 +798,7 @@ index bc958e44d0..5ed8f055b2 100644
 -
 -        if (!cb || !enc) {
 +    hold = bwdecomb_clock_hold(&s->clock, y->prev, y->cur, y->next);
-+
++    @autoreleasepool { // the views too: CoreVideo may autorelease while it creates them
 +    // prev, cur and next as integer views (every kernel reads samples), the
 +    // outputs as unorm.
 +    for (int i = 0; i < 3 && ret >= 0; i++)
@@ -807,7 +806,7 @@ index bc958e44d0..5ed8f055b2 100644
 +    for (int f = 0; f < nb_fields && ret >= 0; f++)
 +        ret = frame_views(ctx, &out[f], dst[f], s->dst_format, s->pairs_dst_format);
 +
-+    if (ret >= 0) @autoreleasepool {
++    if (ret >= 0) {
 +        const int64_t t0 = av_gettime_relative();
 +        BWDecombVTParams fp[2];
 +        id<MTLCommandBuffer> cb;
@@ -954,6 +953,7 @@ index bc958e44d0..5ed8f055b2 100644
 -    for (int i = 0; i < 4; i++)
 -        if (pairs[i])
 -            CFRelease(pairs[i]);
++    }
 +    for (int i = 0; i < 3; i++)
 +        release_views(&in[i]);
 +    for (int f = 0; f < nb_fields; f++)
