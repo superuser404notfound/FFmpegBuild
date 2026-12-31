@@ -14,4 +14,4 @@ It comes from AetherEngine issue 1230 (classicjazz) and runs on macOS only, beca
 
 It compares framemd5 hashes of the GPU filter (NV12 and P010) against the CPU filter (8-bit and `yuv420p10le`), both field orders and both modes, on `testsrc2` at five sizes. Expected: `different=0` and exit code 0. The control line counts the inputs where the GPU output differs from bwdif's, so the comparison saw a weave at all. The smallest size weaves nothing, so 8 of 10 is the normal count.
 
-Last run: 2026-12-19 on an M1 against n9.1 with FFmpegBuild 4.2.1's patches, 60 of 60 equal, the sample 4 of 4, control 8 of 10. Before that date `configure.sh` left out the `scale` filter, so the CPU side of every NV12 case failed and the script reported 40 of 60 as different.
+Last run: 2026-12-31 on an M1 against n9.1 with FFmpegBuild 4.5.0's patches, 100 of 100 equal, control 8 of 10. The MPEG-2 sample last ran on 2026-12-19 with 4.2.1's patches, 4 of 4. Before 2026-12-19 `configure.sh` left out the `scale` filter, so the CPU side of every NV12 case failed and the script reported 40 of 60 as different.

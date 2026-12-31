@@ -21,7 +21,7 @@
 
 Full FFmpeg builds for iOS land at 40-70 MB because they bundle a TLS stack, encoders, filters, and a dozen protocols your app will never use. For a player, most of that is dead weight. Apple already ships HTTP/3, `URLSession`, `Network.framework`, VideoToolbox and AVFoundation. So this build strips out everything you don't need and keeps what you do.
 
-**~10 MB per architecture, zero network dependencies, one build script.**
+**~13 MB per architecture, zero network dependencies, one build script.**
 
 ## In
 
@@ -75,8 +75,8 @@ Output lands in `Sources/` as xcframeworks, ready to consume via Swift Package M
 After `gh release create`, one script puts the release into the small package:
 
 ```sh
-Scripts/publish-spm.sh 4.4.0 --dry-run   # build the ZIPs and compare them with the tag
-Scripts/publish-spm.sh 4.4.0             # the same, then upload, check and tag
+Scripts/publish-spm.sh 4.5.0 --dry-run   # build the ZIPs and compare them with the tag
+Scripts/publish-spm.sh 4.5.0             # the same, then upload, check and tag
 ```
 
 It uploads the ZIPs to the release here, downloads them again, and tags FFmpegBuild-SPM only when SwiftPM has resolved the package. The manifest there holds a checksum per ZIP, so never replace a ZIP after that. A mistake needs a new version.
@@ -88,7 +88,7 @@ Two packages carry the same frameworks under the same version numbers. For an ap
 ```swift
 // Package.swift
 dependencies: [
-    .package(url: "https://github.com/superuser404notfound/FFmpegBuild-SPM", from: "4.4.0")
+    .package(url: "https://github.com/superuser404notfound/FFmpegBuild-SPM", from: "4.5.0")
 ]
 
 // Target:
@@ -141,12 +141,15 @@ Release configuration, dynamic framework binaries as embedded in the app (all si
 
 | Target                            | FFmpeg    | dav1d    | zimg     | zvbi     | Total     |
 | --------------------------------- | --------- | -------- | -------- | -------- | --------- |
-| iOS / tvOS / visionOS arm64       | ~8.7 MB   | ~0.8 MB  | ~0.3 MB  | ~0.5 MB  | ~10.5 MB  |
-| macOS / Mac Catalyst universal    | ~18.3 MB  | ~2.5 MB  | ~0.9 MB  | ~1.0 MB  | ~22.7 MB  |
+| iOS / tvOS / visionOS arm64       | ~11.5 MB  | ~0.8 MB  | ~0.3 MB  | ~0.5 MB  | ~13.1 MB  |
+| macOS universal                   | ~26.2 MB  | ~2.6 MB  | ~0.9 MB  | ~1.0 MB  | ~30.7 MB  |
+| Mac Catalyst universal            | ~24.2 MB  | ~2.6 MB  | ~0.9 MB  | ~1.0 MB  | ~28.7 MB  |
+
+Measured for 4.5.0. The VVC decoder is about 0.9 MB of each architecture, and the x86 assembly about 2 MB of the macOS one.
 
 Assembly-optimized paths are enabled where the Apple toolchain permits.
 
-The dSYMs below add roughly 69 MB to a checkout of this package and nothing at all to your app: they are not embedded, Xcode moves them into the archive.
+The dSYMs below add roughly 75 MB to a checkout of this package and nothing at all to your app: they are not embedded, Xcode moves them into the archive.
 
 ## Crash symbolication
 
@@ -166,7 +169,7 @@ The frameworks that call one of Apple's required-reason APIs carry their own `Pr
 
 ## Local FFmpeg patches
 
-`build.sh` applies thirty patches to the FFmpeg source after checkout (each documented in place; the larger ones live in `patches/`):
+`build.sh` applies thirty-two patches to the FFmpeg source after checkout (each documented in place; the larger ones live in `patches/`):
 
 - **`patch_ffmpeg_yadif_videotoolbox`** (`patches/yadif-videotoolbox-one-submission.patch`): `vf_yadif_videotoolbox.m` sends each frame to the GPU once. Upstream commits a command buffer and waits for it once per plane, so an NV12 or P010 frame goes to the GPU twice and the decode thread waits twice. The planes are now dispatches in one command buffer with one wait. The output is unchanged (framemd5-identical for NV12 and P010, field and frame mode, both parities), and on an M1 a 1080p59.94 field took 1.86 ms instead of 2.34 ms (AetherEngine issue 1101).
 
